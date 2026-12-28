@@ -1,7 +1,8 @@
 # Plan: Bayesian stochastic volatility estimation in Fortran
 
 > **Status, 2026-12-28.** Phases 1-7 are implemented; see `README.md`. Decisions taken: modules are copied,
-> the faster samplers came first, and next-day leverage timing is deferred. Not done: reproducing the
+> the faster samplers came first, and next-day leverage timing was added in a second round, with the mixture samplers
+> extended to it. Not done: reproducing the
 > published estimates (no data), and updating `SPY.csv`.
 
 ## 1. Papers and what each contributes

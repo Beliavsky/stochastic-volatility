@@ -131,7 +131,7 @@ contains
     subroutine test_smoother()
         ! Scalar state draws against the fstatsmodels Kalman smoother.
         integer, parameter :: n = 40, m = 40000
-        real(dp) :: y(n), x(0:n), lam(n), ystar(n), xd(n), s1(n), s2(n), logk
+        real(dp) :: y(n), x(0:n), lam(n), ystar(n), xd(n), s1(n), s2(n), logk, zero(n)
         real(dp) :: obs(n,1), z(1,1,1), tr(1,1,1), q(1,1,1), h(1,1,n), a0(1), p0(1,1), c(1,1), d(1,n)
         type(sv_params) :: p
         type(simulation_smoother_results) :: r
@@ -139,7 +139,9 @@ contains
         p%mu = 0.4_dp; p%phi = 0.9_dp; p%sigma = 0.4_dp
         call simulate_sv(rng, p, y, x, lam)
         ystar = log(y**2 + 0.001_dp)
-        call draw_indicators(rng, tab, ystar, x(1:n), s, logk)
+        call draw_indicators(rng, tab, ystar, sign(1.0_dp, y), x(1:n), p%mu, p%phi, 0.0_dp, &
+            p%sigma**2, s, logk)
+        zero = 0
         obs(:,1) = ystar
         z = 1; tr = p%phi; q = p%sigma**2
         a0 = p%mu; p0 = p%sigma**2/(1 - p%phi**2); c = p%mu*(1 - p%phi)
@@ -151,7 +153,7 @@ contains
         if (r%status /= 0) error stop "simulation_smoother failed"
         s1 = 0; s2 = 0
         do i = 1, m
-            call draw_states(rng, tab, ystar, s, p%mu, p%phi, p%sigma**2, xd)
+            call draw_states(rng, tab, ystar, s, zero, zero, p%mu, p%phi, 0.0_dp, p%sigma**2, xd)
             s1 = s1 + xd/m
             s2 = s2 + xd**2/m
         end do
@@ -171,7 +173,8 @@ contains
         ! dense normal density of ystar.
         integer, parameter :: n = 6, ng = 4001
         real(dp) :: ystar(n), cov(n,n), l(n,n), z(n), r(n), ll, mh, mv, mu, lp, tot, m1, sg, phi
-        integer :: s(n), i, j, k
+        real(dp) :: gam(n), kap(n), a(n), b(n), psi, om
+        integer :: s(n), i, j, k, lev
         type(sv_prior) :: pr
         pr%level_var = 3.0_dp
         pr%mu_mean = 0.5_dp
@@ -184,6 +187,7 @@ contains
             end do
             cov(i,i) = cov(i,i) + tab%v(s(i))
         end do
+        gam = 0; kap = 0
         l = 0
         do j = 1, n
             l(j,j) = sqrt(cov(j,j) - sum(l(j,1:j-1)**2))
@@ -203,9 +207,54 @@ contains
             tot = tot + exp(lp)*25.0_dp/(ng - 1)
             m1 = m1 + mu*exp(lp)*25.0_dp/(ng - 1)
         end do
-        call collapsed_loglik(tab, ystar, s, phi, sg**2, pr, ll, mh, mv)
+        call collapsed_loglik(tab, ystar, s, gam, kap, phi, 0.0_dp, sg**2, pr, ll, mh, mv)
         call check("collapsed log-likelihood", ll, log(tot), 1.0e-8_dp)
         call check("collapsed mean of mu", mh, m1/tot, 1.0e-8_dp)
+
+        ! with leverage: the joint normal of (x, ystar) given mu, eliminating x
+        ! by integrating its quadratic form (a tridiagonal precision matrix)
+        psi = -0.2_dp; om = 0.05_dp
+        call leverage_terms(tab, ystar, [1.0_dp, -1.0_dp, -1.0_dp, 1.0_dp, 1.0_dp, -1.0_dp], s, gam, kap)
+        tot = 0; m1 = 0
+        do lev = 1, ng
+            mu = -12.0_dp + 25.0_dp*(lev - 1)/(ng - 1)
+            cov = 0; b = 0
+            cov(1,1) = (1 - phi**2)/(om + psi**2)
+            lp = -0.5_dp*(mu - 0.5_dp)**2/3 - 0.5_dp*log(2*pi*3) + 0.5_dp*log(cov(1,1)) &
+                - 0.5_dp*(n - 1)*log(om) - 0.5_dp*n*log(2*pi) - 0.5_dp*sum(log(tab%v(s)))
+            do i = 1, n
+                cov(i,i) = cov(i,i) + 1/tab%v(s(i))
+                b(i) = b(i) + (ystar(i) - tab%m(s(i)) - mu)/tab%v(s(i))
+                lp = lp - 0.5_dp*(ystar(i) - tab%m(s(i)) - mu)**2/tab%v(s(i))
+                if (i == n) exit
+                ! x(i+1) - f*x(i) - a(i), deviations from mu
+                a(i) = psi*(gam(i) - kap(i)*mu)
+                r(i) = phi - psi*kap(i)
+                cov(i,i) = cov(i,i) + r(i)**2/om
+                cov(i+1,i+1) = cov(i+1,i+1) + 1/om
+                cov(i,i+1) = -r(i)/om
+                cov(i+1,i) = -r(i)/om
+                b(i+1) = b(i+1) + a(i)/om
+                b(i) = b(i) - r(i)*a(i)/om
+                lp = lp - 0.5_dp*a(i)**2/om
+            end do
+            l = 0
+            do j = 1, n
+                l(j,j) = sqrt(cov(j,j) - sum(l(j,1:j-1)**2))
+                do i = j + 1, n
+                    l(i,j) = (cov(i,j) - sum(l(i,1:j-1)*l(j,1:j-1)))/l(j,j)
+                end do
+            end do
+            do i = 1, n
+                z(i) = (b(i) - sum(l(i,1:i-1)*z(1:i-1)))/l(i,i)
+                lp = lp - log(l(i,i)) + 0.5_dp*z(i)**2
+            end do
+            tot = tot + exp(lp)*25.0_dp/(ng - 1)
+            m1 = m1 + mu*exp(lp)*25.0_dp/(ng - 1)
+        end do
+        call collapsed_loglik(tab, ystar, s, gam, kap, phi, psi, om, pr, ll, mh, mv)
+        call check("collapsed log-likelihood, leverage", ll, log(tot), 1.0e-8_dp)
+        call check("collapsed mean of mu, leverage", mh, m1/tot, 1.0e-8_dp)
     end subroutine test_collapsed
 
     subroutine test_likelihood()
@@ -214,7 +263,8 @@ contains
         real(dp) :: y(n), x(0:n), lam(n), vol(n), vg(n), u(n), u2(n), l1, l2, lp, a, se
         type(sv_params) :: p
         integer :: k, i, nr
-        do k = 1, 4
+        do k = 1, 6
+            p%next_day = k > 4
             p%mu = 0.2_dp; p%phi = 0.95_dp; p%sigma = 0.26_dp
             p%rho = merge(-0.6_dp, 0.0_dp, k >= 3)
             p%nu = merge(8.0_dp, 0.0_dp, mod(k, 2) == 0)

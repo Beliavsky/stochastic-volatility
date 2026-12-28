@@ -30,12 +30,18 @@ contains
         type(sv_params), intent(in) :: p
         real(dp), intent(in) :: x(0:), lam(:)
         real(dp), intent(out) :: y(:)
-        real(dp) :: v
-        integer :: t
-        do t = 1, size(y)
-            v = (x(t) - p%mu - p%phi*(x(t-1) - p%mu))/p%sigma
-            y(t) = exp(0.5_dp*x(t))*sqrt(lam(t)) &
-                *(p%rho*v + sqrt(1.0_dp - p%rho**2)*rnorm(rng))
+        real(dp) :: v, rho
+        integer :: t, k, n
+        n = size(y)
+        k = merge(1, 0, p%next_day)      ! y(t) goes with the innovation of x(t+k)
+        do t = 1, n
+            v = 0.0_dp
+            rho = 0.0_dp
+            if (t + k <= n) then
+                rho = p%rho
+                v = (x(t+k) - p%mu - p%phi*(x(t+k-1) - p%mu))/p%sigma
+            end if
+            y(t) = exp(0.5_dp*x(t))*sqrt(lam(t))*(rho*v + sqrt(1.0_dp - rho**2)*rnorm(rng))
         end do
     end subroutine simulate_y_given_x
 

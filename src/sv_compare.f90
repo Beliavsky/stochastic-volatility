@@ -209,6 +209,7 @@ contains
         p%sigma = sqrt(om + psi**2)
         p%rho = psi/p%sigma
         p%nu = real(nu, dp)
+        p%next_day = res%next_day
         call grid_loglik(y, p, loglik)
         call log_kde_at(d, lw, pt, lpost)
         q = p
@@ -361,6 +362,7 @@ contains
         type(sv_result), intent(in) :: res
         type(sv_prior), intent(in) :: prior
         real(dp), intent(out) :: lbf, se
+        if (size(res%log_psi0) == 0) error stop "log_bf_no_leverage: needs a JPR leverage fit"
         call batch_log_mean(res%log_psi0, lbf, se)
         lbf = lbf - (log_dens_t(0.0_dp, prior%sig_dof) &
             - 0.5_dp*log(prior%sig_ss/(prior%sig_dof*prior%psi_p0)))

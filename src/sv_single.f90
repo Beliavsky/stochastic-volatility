@@ -4,7 +4,7 @@ module sv_single
     use sv_rng,   only: rng_state, runif, rnorm, rgamma
     implicit none
     private
-    public :: sweep_ksc, sweep_jpr, tangent_point
+    public :: sweep_ksc, sweep_jpr, sweep_jpr_next, tangent_point
 
 contains
 
@@ -63,15 +63,13 @@ contains
     end function tangent_point
 
     subroutine sweep_jpr(rng, w, mu, phi, psi, omega, x, ntry, nrep)
-        ! JPR accept/reject Metropolis with an inverse-gamma blanket for
-        ! h = exp(x): the 1994 sampler when psi = 0, else 2004 eqs 14-17.
-        ! x(0) is the stationary initial state.
+        ! JPR accept/reject Metropolis: the 1994 sampler when psi = 0, else
+        ! 2004 eqs 14-17. x(0) is the stationary initial state.
         type(rng_state), intent(inout) :: rng
         real(dp), intent(in) :: w(:), mu, phi, psi, omega
         real(dp), intent(inout) :: x(0:)
         integer, intent(inout) :: ntry, nrep
-        real(dp) :: m, s2, a, shp, rate, q2, c1, cross, hm, h1, h2, slope, xm
-        real(dp) :: logc, xp, r_new, r_old, prec, z, rt
+        real(dp) :: m, s2, prec, z, cross
         integer :: t, n
         n = size(w)
 
@@ -89,49 +87,94 @@ contains
                 m = mu + phi*(x(t-1) - mu)
                 s2 = omega
             end if
-            ! inverse gamma matching the mean and variance of the log-normal part
-            a = 2.0_dp + 1.0_dp/(exp(s2) - 1.0_dp)
-            q2 = 0.5_dp*w(t)**2*(1.0_dp + psi**2/omega)
-            shp = a + 0.5_dp
-            rate = (a - 1.0_dp)*exp(m + 0.5_dp*s2) + q2
-            c1 = mu + phi*(x(t-1) - mu)
             cross = psi*w(t)/omega
-            if (cross /= 0.0_dp) then
-                ! u/sqrt(h) is replaced by a linear function of 1/h near the mode
-                hm = rate/(shp + 1.0_dp)
-                h1 = hm*(1.0_dp - 0.5_dp/sqrt(shp))
-                h2 = hm*(1.0_dp + 0.5_dp/sqrt(shp))
-                slope = ((log(h1) - c1)/sqrt(h1) - (log(h2) - c1)/sqrt(h2)) &
-                    /(1.0_dp/h1 - 1.0_dp/h2)
-                rt = rate - slope*cross
-                if (rt > 0.1_dp*rate) rate = rt
-            end if
-            ! c = 1.1*p/q at the mode of q (JPR 2004)
-            xm = log(rate/(shp + 1.0_dp))
-            logc = log_pq(xm) + log(1.1_dp)
-            do
-                ntry = ntry + 1
-                xp = log(rate/rgamma(rng, shp))
-                r_new = log_pq(xp) - logc
-                if (log(runif(rng)) < r_new) exit
-            end do
-            r_old = log_pq(x(t)) - logc
-            ! f = min(p, c*q), so p/f = max(1, p/(c*q))
-            if (r_old > 0.0_dp) then
-                if (log(runif(rng)) >= max(0.0_dp, r_new) - r_old) then
-                    nrep = nrep + 1
-                    cycle
-                end if
-            end if
-            x(t) = xp
+            call draw_site(rng, m, s2, 0.5_dp*w(t)**2*(1.0_dp + psi**2/omega), &
+                -cross*(mu + phi*(x(t-1) - mu)), cross, x(t), ntry, nrep)
         end do
+    end subroutine sweep_jpr
+
+    subroutine sweep_jpr_next(rng, w, mu, phi, psi, omega, x, ntry, nrep)
+        ! The same method for next-day leverage,
+        !   x(t+1) = mu + phi*(x(t) - mu) + psi*z(t) + sqrt(omega)*noise,
+        ! with x(1) stationary and z(t) = w(t)*exp(-x(t)/2).
+        type(rng_state), intent(inout) :: rng
+        real(dp), intent(in) :: w(:), mu, phi, psi, omega
+        real(dp), intent(inout) :: x(:)
+        integer, intent(inout) :: ntry, nrep
+        real(dp) :: prec, num, q2, g0, g1
+        integer :: t, n
+        n = size(w)
+        do t = 1, n
+            if (t == 1) then
+                prec = (1.0_dp - phi**2)/(omega + psi**2)
+                num = 0.0_dp
+            else
+                prec = 1.0_dp/omega
+                num = (phi*(x(t-1) - mu) + psi*w(t-1)*exp(-0.5_dp*x(t-1)))/omega
+            end if
+            q2 = 0.5_dp*w(t)**2
+            g0 = 0.0_dp
+            g1 = 0.0_dp
+            if (t < n) then
+                prec = prec + phi**2/omega
+                num = num + phi*(x(t+1) - mu)/omega
+                q2 = q2*(1.0_dp + psi**2/omega)
+                g0 = psi*w(t)/omega*(x(t+1) - mu + phi*mu)
+                g1 = -phi*psi*w(t)/omega
+            end if
+            call draw_site(rng, mu + num/prec, 1.0_dp/prec, q2, g0, g1, x(t), ntry, nrep)
+        end do
+    end subroutine sweep_jpr_next
+
+    subroutine draw_site(rng, m, s2, q2, g0, g1, x, ntry, nrep)
+        ! Accept/reject Metropolis update of x with log density
+        !   -x/2 - q2*exp(-x) - (x-m)**2/(2*s2) + (g0 + g1*x)*exp(-x/2),
+        ! using an inverse-gamma blanket for h = exp(x).
+        type(rng_state), intent(inout) :: rng
+        real(dp), intent(in) :: m, s2, q2, g0, g1
+        real(dp), intent(inout) :: x
+        integer, intent(inout) :: ntry, nrep
+        real(dp) :: a, shp, rate, hm, h1, h2, rt, xm, logc, xp, r_new, r_old
+        logical :: cross
+        cross = g0 /= 0.0_dp .or. g1 /= 0.0_dp
+        ! inverse gamma matching the mean and variance of the log-normal part
+        a = 2.0_dp + 1.0_dp/(exp(s2) - 1.0_dp)
+        shp = a + 0.5_dp
+        rate = (a - 1.0_dp)*exp(m + 0.5_dp*s2) + q2
+        if (cross) then
+            ! the last term is replaced by a linear function of 1/h near the mode
+            hm = rate/(shp + 1.0_dp)
+            h1 = hm*(1.0_dp - 0.5_dp/sqrt(shp))
+            h2 = hm*(1.0_dp + 0.5_dp/sqrt(shp))
+            rt = rate - ((g0 + g1*log(h1))/sqrt(h1) - (g0 + g1*log(h2))/sqrt(h2)) &
+                /(1.0_dp/h1 - 1.0_dp/h2)
+            if (rt > 0.1_dp*rate) rate = rt
+        end if
+        ! c = 1.1*p/q at the mode of q (JPR 2004)
+        xm = log(rate/(shp + 1.0_dp))
+        logc = log_pq(xm) + log(1.1_dp)
+        do
+            ntry = ntry + 1
+            xp = log(rate/rgamma(rng, shp))
+            r_new = log_pq(xp) - logc
+            if (log(runif(rng)) < r_new) exit
+        end do
+        r_old = log_pq(x) - logc
+        ! f = min(p, c*q), so p/f = max(1, p/(c*q))
+        if (r_old > 0.0_dp) then
+            if (log(runif(rng)) >= max(0.0_dp, r_new) - r_old) then
+                nrep = nrep + 1
+                return
+            end if
+        end if
+        x = xp
     contains
         pure real(dp) function log_pq(xx) result(f)
             ! Log of target over blanket, as densities of h, up to a constant.
             real(dp), intent(in) :: xx
             f = (shp - 0.5_dp)*xx + (rate - q2)*exp(-xx) - 0.5_dp*(xx - m)**2/s2
-            if (cross /= 0.0_dp) f = f + cross*(xx - c1)*exp(-0.5_dp*xx)
+            if (cross) f = f + (g0 + g1*xx)*exp(-0.5_dp*xx)
         end function log_pq
-    end subroutine sweep_jpr
+    end subroutine draw_site
 
 end module sv_single

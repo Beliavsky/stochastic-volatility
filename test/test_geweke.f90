@@ -48,6 +48,18 @@ program test_geweke
     opt%fat_tails = .true.
     call run("JPR, leverage and t errors"); allok = allok .and. ok
     if (literal) stop
+    opt%next_day = .true.
+    opt%fat_tails = .false.
+    call run("JPR, next-day leverage"); allok = allok .and. ok
+    opt%fat_tails = .true.
+    call run("JPR, next-day leverage and t errors"); allok = allok .and. ok
+    opt%fat_tails = .false.
+    opt%method = method_integration
+    opt%exact_mh = .true.
+    opt%mix10 = .true.
+    call run("integration with Metropolis correction, next-day leverage"); allok = allok .and. ok
+    opt%leverage = .false.
+    call run("integration with Metropolis correction, basic"); allok = allok .and. ok
     if (.not. allok) error stop "Geweke test FAILED"
     print '(a)', "all Geweke tests passed"
 
@@ -72,14 +84,19 @@ contains
         end do
         y = 1.0_dp
         call simulate_prior(rng, prior, opt%leverage, opt%fat_tails, p)
+        p%next_day = opt%next_day
         call simulate_sv(rng, p, y, x, lam)
         call chain_init(ch, y, opt, prior)
         ch%p = p
+        ! a fixed proposal of about the width of the prior (integration sampler)
+        ch%adapting = .false.
+        ch%th_mean = [0.4_dp, log(0.1_dp), 0.0_dp]
+        ch%th_cov = reshape([0.2_dp, 0.0_dp, 0.0_dp, 0.0_dp, 0.2_dp, 0.0_dp, 0.0_dp, 0.0_dp, 0.4_dp], [3, 3])
         ch%x = x
         ch%lam = lam
         do i = 1, m
-            ! the single-move sampler ignores x(0); refresh it for simulating y
-            if (opt%method == method_single) ch%x(0) = p%mu
+            ! only the JPR sampler updates x(0); refresh it for simulating y
+            if (opt%method /= method_jpr) ch%x(0) = p%mu
             call simulate_y_given_x(rng, ch%p, ch%x, ch%lam, y)
             call chain_sweep(rng, y, opt, prior, ch)
             b(i,:) = f(ch%p, ch%x, ch%lam)

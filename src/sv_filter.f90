@@ -27,7 +27,7 @@ contains
         real(dp), intent(out) :: loglik
         real(dp), intent(out) :: vol(:), u(:), u2(:)
         logical, intent(in), optional :: ksc_update
-        real(dp) :: x(m), xn(m), w(m), v, lam, loc, scl, wmax, tot, c, hb, eh, d
+        real(dp) :: x(m), xn(m), w(m), z(m), zn(m), v, lam, loc, scl, wmax, tot, c, hb, eh, d
         integer :: t, i, j
         logical :: ksc
         ksc = .false.
@@ -43,12 +43,17 @@ contains
             u2(t) = 0.0_dp
             do i = 1, m
                 v = rnorm(rng)
+                if (p%next_day .and. t > 1) v = p%rho*z(i) + sqrt(1.0_dp - p%rho**2)*v
                 xn(i) = p%mu + p%phi*(x(i) - p%mu) + p%sigma*v
                 lam = 1.0_dp
                 if (p%nu > 0.0_dp) lam = 0.5_dp*p%nu/rgamma(rng, 0.5_dp*p%nu)
                 scl = exp(0.5_dp*xn(i))*sqrt(lam)
-                loc = scl*p%rho*v
-                scl = scl*sqrt(1.0_dp - p%rho**2)
+                zn(i) = y(t)/scl
+                loc = 0.0_dp
+                if (.not. p%next_day) then
+                    loc = scl*p%rho*v
+                    scl = scl*sqrt(1.0_dp - p%rho**2)
+                end if
                 d = (y(t) - loc)/scl
                 w(i) = -0.5_dp*d*d - log(scl)
                 u(t) = u(t) + cdf(d)
@@ -93,6 +98,7 @@ contains
                         c = c + w(j)
                     end do
                     x(i) = xn(j)
+                    z(i) = zn(j)          ! used by next-day leverage
                 end do
             end if
         end do
@@ -129,10 +135,15 @@ contains
         real(dp), intent(out), optional :: vol(:)       ! filtered E[exp(x/2)]
         real(dp), intent(in), optional :: pts_per_sigma ! default 2.5
         real(dp), allocatable :: x(:), f(:), g(:), eh(:), ld(:)
-        real(dp) :: h, sd, half, ctr, r, v, e, tot, wmax, dens
+        real(dp) :: h, sd, half, ctr, r, v, e, tot, wmax, dens, si
+        logical :: next
         integer :: ng, i, j, t, j1, j2
-        h = p%sigma/2.5_dp
-        if (present(pts_per_sigma)) h = p%sigma/pts_per_sigma
+        next = p%next_day .and. p%rho /= 0.0_dp
+        r = 1.0_dp - p%rho**2
+        si = p%sigma
+        if (next) si = si*sqrt(r)     ! width of x(t+1) given x(t) and y(t)
+        h = si/2.5_dp
+        if (present(pts_per_sigma)) h = si/pts_per_sigma
         sd = p%sigma/sqrt(1.0_dp - p%phi**2)
         half = 7.0_dp*sd + 2.0_dp*p%sigma
         ng = 2*ceiling(half/h) + 1
@@ -141,10 +152,9 @@ contains
         eh = exp(-0.5_dp*x)
         f = exp(-0.5_dp*((x - p%mu)/sd)**2)
         f = f/sum(f)
-        r = 1.0_dp - p%rho**2
         loglik = 0.0_dp
         do t = 1, size(y)
-            if (p%rho == 0.0_dp) then
+            if (p%rho == 0.0_dp .or. next) then
                 do j = 1, ng
                     e = y(t)*eh(j)
                     if (p%nu > 0.0_dp) then
@@ -157,6 +167,19 @@ contains
                 ld = exp(ld - wmax)
             else
                 wmax = 0.0_dp
+            end if
+            if (next) then
+                ! f is the density of x(t) given the past: weight it by y(t), then
+                ! move to x(t+1), which depends on y(t)
+                f = f*ld
+                tot = sum(f)
+                loglik = loglik + log(tot) + wmax
+                f = f/tot
+                if (present(vol)) vol(t) = sum(f/eh)
+                if (t == size(y)) exit
+                call predict_next(y(t), g)
+                f = g/sum(g)
+                cycle
             end if
             g = 0.0_dp
             do i = 1, ng
@@ -186,6 +209,40 @@ contains
             f = g/tot
             if (present(vol)) vol(t) = sum(f/eh)
         end do
+    contains
+        subroutine predict_next(yt, g)
+            ! Density of x(t+1) given y up to t under next-day leverage.
+            real(dp), intent(in) :: yt
+            real(dp), intent(out) :: g(:)
+            real(dp) :: z, c, wid, ld0
+            integer :: i, j, j1, j2
+            g = 0.0_dp
+            do i = 1, ng
+                if (f(i) < 1.0e-18_dp) cycle
+                z = yt*eh(i)
+                c = p%mu + p%phi*(x(i) - p%mu)
+                if (p%nu > 0.0_dp) then
+                    ! lambda is unknown, so the shift lies between 0 and rho*z
+                    ld0 = log_dens_t(z, p%nu)
+                    wid = 8.0_dp*p%sigma
+                    j1 = max(1, ceiling((c - wid - x(1))/h) + 1)
+                    j2 = min(ng, floor((c + wid - x(1))/h) + 1)
+                    do j = j1, j2
+                        v = (x(j) - c)/p%sigma
+                        g(j) = g(j) + f(i)*exp(log_dens_t_given_v(z, v, p%rho, p%nu) - ld0 &
+                            - 0.5_dp*v*v)
+                    end do
+                else
+                    c = c + p%rho*p%sigma*z
+                    wid = 8.0_dp*si
+                    j1 = max(1, ceiling((c - wid - x(1))/h) + 1)
+                    j2 = min(ng, floor((c + wid - x(1))/h) + 1)
+                    do j = j1, j2
+                        g(j) = g(j) + f(i)*exp(-0.5_dp*((x(j) - c)/si)**2)
+                    end do
+                end if
+            end do
+        end subroutine predict_next
     end subroutine grid_loglik
 
 end module sv_filter

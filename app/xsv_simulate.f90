@@ -1,7 +1,8 @@
 ! Sampling experiment in the style of JPR 2004 Table 1: the full model with
 ! phi 0.95, sigma 0.26, nu 10, rho -0.6 and alpha -0.368 for decimal returns.
 !
-! Usage: xsv_simulate [nrep] [nobs] [nkeep] [literal]     (defaults 20 1000 10000)
+! Usage: xsv_simulate [nrep] [nobs] [nkeep] [variant]     (defaults 20 1000 10000)
+!   variant  literal: the equations as printed; nextday: next-day leverage
 program xsv_simulate
     use kind_mod, only: dp
     use sv_rng,   only: rng_state, rng_init
@@ -23,6 +24,8 @@ program xsv_simulate
     call get_command_argument(2, arg); if (arg /= "") read (arg, *) nobs
     call get_command_argument(3, arg); if (arg /= "") read (arg, *) nkeep
     call get_command_argument(4, arg); opt%literal_jpr04 = arg == "literal"
+    opt%next_day = arg == "nextday"
+    p%next_day = opt%next_day
     allocate(y(nobs), x(0:nobs), lam(nobs), est(nrep,5))
     p%phi = 0.95_dp
     p%sigma = 0.26_dp

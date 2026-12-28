@@ -3,7 +3,8 @@
 ! Model, t = 1..n, with x_t the log variance:
 !   y_t = exp(x_t/2)*sqrt(lambda_t)*z_t
 !   x_t = mu + phi*(x_{t-1} - mu) + sigma*v_t,   x_0 stationary
-!   corr(z_t, v_t) = rho             (JPR 2004 timing: same t)
+!   corr(z_t, v_t) = rho             (JPR 2004 timing: same t), or
+!   corr(z_t, v_{t+1}) = rho         (next_day: today's return, tomorrow's volatility)
 !   lambda_t ~ nu/chi2(nu), or 1 when errors are normal
 ! JPR write alpha = mu*(1-phi) and delta = phi. KSC report beta = exp(mu/2).
 module sv_types
@@ -27,6 +28,7 @@ module sv_types
         real(dp) :: sigma = 0.2_dp
         real(dp) :: rho = 0.0_dp
         real(dp) :: nu = 0.0_dp       ! 0 means normal errors
+        logical :: next_day = .false. ! timing of rho; see above
     end type sv_params
 
     type :: sv_prior
@@ -48,11 +50,14 @@ module sv_types
         integer :: method = method_integration
         logical :: fat_tails = .false.
         logical :: leverage = .false.
+        logical :: next_day = .false.      ! leverage timing: corr(z_t, v_{t+1})
         integer :: nburn = 2000
         integer :: nkeep = 10000
         integer :: nfore = 0               ! forecast horizon
         real(dp) :: offset = 0.001_dp      ! c in log(y**2 + c)
         logical :: mix10 = .false.         ! 10-component mixture instead of KSC's 7
+        logical :: exact_mh = .false.      ! integration sampler: correct each sweep by a
+                                           ! Metropolis step instead of by weights
         logical :: literal_jpr04 = .false. ! use JPR 2004 eqs 6, 7, 13 as printed
         logical :: use_start = .false.
         type(sv_params) :: start
@@ -60,6 +65,7 @@ module sv_types
 
     type :: sv_result
         integer :: n = 0, nkeep = 0
+        logical :: next_day = .false.
         real(dp), allocatable :: draws(:,:)   ! (nkeep,5): mu, phi, sigma, rho, nu
         real(dp), allocatable :: logw(:)      ! log weights to the exact posterior
         real(dp), allocatable :: x_mean(:), x_sd(:)  ! smoothed log variance
@@ -68,11 +74,12 @@ module sv_types
         real(dp), allocatable :: fore_vol(:)  ! E[sd of y(n+k) given x(n+k) | y]
         real(dp), allocatable :: fore_var(:)  ! E[variance of y(n+k) | y]
         real(dp), allocatable :: log_ratio_fat(:) ! log p(y|normal) - log p(y|t)
-        real(dp), allocatable :: log_psi0(:)  ! log p(psi=0 | rest)
+        real(dp), allocatable :: log_psi0(:)  ! log p(psi=0 | rest), JPR sampler only
         real(dp) :: accept_theta = 1.0_dp     ! Metropolis step for phi (and sigma)
         real(dp) :: accept_ar = 1.0_dp        ! accept/reject step for x
         real(dp) :: repeat_x = 0.0_dp         ! Metropolis repeats for x
         real(dp) :: accept_nu = 1.0_dp
+        real(dp) :: accept_mh = 1.0_dp        ! exact_mh correction
     end type sv_result
 
 contains

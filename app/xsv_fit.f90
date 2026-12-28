@@ -5,7 +5,8 @@
 !   column  price column                            (default SPY.Adjusted)
 !   nret    use the last nret returns, 0 for all    (default 2000)
 !   nkeep   draws kept per fit                      (default 20000)
-!   models  basic, extended or all                  (default all)
+!   models  basic, extended, nextday or all         (default all)
+!           extended has same-day leverage (JPR 2004), nextday next-day leverage
 ! Writes the smoothed volatilities to sv_volatility.csv.
 program xsv_fit
     use kind_mod,       only: dp
@@ -39,7 +40,7 @@ program xsv_fit
 
     call read_returns(trim(file), trim(column), nret, dates, y, ybar)
     n = size(y)
-    allocate(vols(n, 8), heads(8))
+    allocate(vols(n, 11), heads(11))
     k = 0
     print '(a,i0,a,i0,a,i0)', "returns: ", n, " from ", dates(1), " to ", dates(n)
     print '(a,f8.4,a,f8.4,a,i0)', "percent; mean ", ybar, "  sd ", sqrt(sum(y**2)/n), &
@@ -50,7 +51,7 @@ program xsv_fit
     opt%nfore = 20
     opt%mix10 = .true.
     call rng_init(rng, 1234)
-    if (models /= "extended") then
+    if (models == "basic" .or. models == "all") then
         print '(/,a)', "=== basic model, KSC priors, 10-component mixture ==="
         do t = 1, 4
             opt%method = t
@@ -58,7 +59,7 @@ program xsv_fit
             call fit(prior_ksc(), trim(method_names(t)))
         end do
     end if
-    if (models /= "basic") then
+    if (models == "extended" .or. models == "all") then
         print '(/,a)', "=== JPR 2004 models, JPR priors ==="
         opt%method = method_jpr
         opt%nburn = max(5000, nkeep/5)
@@ -80,8 +81,24 @@ program xsv_fit
         print '(a,f9.2,a,f6.2,a)', "  log Bayes factor, leverage over leverage + t:", lbf_c, "  (s.e.", se, ")"
         print '(a,f9.2)', "  log Bayes factor, basic over leverage + t:", lbf + lbf_ff
         print '(/,a)', "Notes: a Bayes factor above with s.e. near 1 is dominated by a few draws and is not"
-        print '(a)', "usable; compare the log marginal likelihoods instead. With leverage, mu, beta and"
+        print '(a)', "usable; compare the log marginal likelihoods instead. With same-day leverage, mu, beta and"
         print '(a)', "long-horizon volatility depend heavily on the mean removed from the returns (README)."
+    end if
+
+    if (models == "nextday" .or. models == "all") then
+        print '(/,a)', "=== next-day leverage, JPR priors ==="
+        opt%leverage = .true.
+        opt%next_day = .true.
+        opt%fat_tails = .false.
+        opt%nburn = max(5000, nkeep/5)
+        opt%method = method_integration
+        opt%exact_mh = .true.
+        call fit(prior_jpr(), "next integ")
+        opt%exact_mh = .false.
+        opt%method = method_jpr
+        call fit(prior_jpr(), "next JPR")
+        opt%fat_tails = .true.
+        call fit(prior_jpr(), "next JPR+t")
     end if
 
     open (newunit=unit, file="sv_volatility.csv", status="replace", action="write")
@@ -111,6 +128,7 @@ contains
         else
             print '(a,f6.3,a,f9.1,a,i0)', "  theta step", res%accept_theta, &
                 "  weight ESS", effective_size(res%logw), " of ", res%nkeep
+            if (opt%exact_mh) print '(a,f6.3)', "  Metropolis correction accepted", res%accept_mh
         end if
         print '(a,3f8.2)', "  annualised volatility forecast, 1, 5, 20 days:", &
             sqrt(252*res%fore_var([1, 5, 20]))
@@ -134,8 +152,8 @@ contains
         sv_offset = 0.001_dp
         call sv_set_data(y, n)
         s2 = sum(y**2)/n
-        print '(/,a)', "Quasi-maximum likelihood (garch-bfgs sv.f90). Its rho is for next-day timing"
-        print '(a)', "and its t has unit variance, so rho and the mu of t models differ in meaning from below."
+        print '(/,a)', "Quasi-maximum likelihood (garch-bfgs sv.f90). Its rho is for next-day timing,"
+        print '(a)', "not the same-day JPR models. Its t has unit variance, so mu of t models differs in meaning."
         print '(a10,5a10,a11)', "model", "mu", "phi", "sigma", "rho", "nu", "converged"
         do ip = 1, 2
             do id = 1, 2

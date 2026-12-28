@@ -14,3 +14,4 @@ All sources are MIT licensed; the license texts are in `licenses/`.
 The 10-component mixture constants in `src/sv_mixture.f90` are those of Omori, Chib,
 Shephard and Nakajima (2007), entered from memory rather than copied from the paper.
 `test_components` checks them against the exact log chi-square density.
+The leverage coefficients `exp(v/8)` and `exp(v/8)/2` were derived, not copied from that paper.

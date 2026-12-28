@@ -237,9 +237,10 @@ contains
 
     subroutine draw_nu_marginal(rng, e, v, rho, prior, nu, accepted)
         ! Random-walk Metropolis for nu with lambda integrated out, given v.
+        ! rho(t) is zero where e(t) has no correlated innovation in the sample.
         ! lambda must be redrawn exactly straight afterwards.
         type(rng_state), intent(inout) :: rng
-        real(dp), intent(in) :: e(:), v(:), rho
+        real(dp), intent(in) :: e(:), v(:), rho(:)
         type(sv_prior), intent(in) :: prior
         real(dp), intent(inout) :: nu
         logical, intent(out) :: accepted
@@ -252,8 +253,8 @@ contains
         if (prop < prior%nu_min .or. prop > prior%nu_max) return
         d = 0.0_dp
         do t = 1, size(e)
-            d = d + log_dens_t_given_v(e(t), v(t), rho, prop) &
-                - log_dens_t_given_v(e(t), v(t), rho, nu)
+            d = d + log_dens_t_given_v(e(t), v(t), rho(t), prop) &
+                - log_dens_t_given_v(e(t), v(t), rho(t), nu)
         end do
         if (log(runif(rng)) < d) then
             nu = prop
