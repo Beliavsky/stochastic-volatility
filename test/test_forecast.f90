@@ -8,6 +8,7 @@ program test_forecast
     use sv_filter, only: grid_loglik
     use sv_forecast
     use garch_family
+    use distributions_mod, only: pdf_fs_skewt
     implicit none
     integer :: nfail = 0
     type(rng_state) :: rng
@@ -28,9 +29,42 @@ contains
     end subroutine check
 
     subroutine test_std()
+        real(dp) :: z, f, c, m(0:2), worst, gap
+        real(dp), parameter :: nu = 7.0_dp, xi = 0.85_dp, h = 0.001_dp
+        integer :: i
+        type(gfit) :: g
+        real(dp) :: y(20000), hh
         ! t(5): 1% point 3.36493, scaled to unit variance
-        call check("t(5) 1% quantile", std_ppf(0.01_dp, 5.0_dp), -3.364930_dp*sqrt(0.6_dp), 1.0e-5_dp)
-        call check("t(10) cdf at its 95% point", std_cdf(1.812461_dp*sqrt(0.8_dp), 10.0_dp), 0.95_dp, 1.0e-6_dp)
+        call check("t(5) 1% quantile", std_ppf(0.01_dp, 5.0_dp, 1.0_dp), -3.364930_dp*sqrt(0.6_dp), 1.0e-5_dp)
+        call check("t(10) cdf at its 95% point", std_cdf(1.812461_dp*sqrt(0.8_dp), 10.0_dp, 1.0_dp), 0.95_dp, 1.0e-6_dp)
+        ! skewed t: density against garch-bfgs, moments, and cdf against the density
+        m = 0; c = 0; worst = 0; gap = 0
+        do i = -200000, 60000
+            z = i*h
+            f = exp(std_logpdf(z, nu, xi))
+            if (abs(z) < 20) worst = max(worst, abs(f/pdf_fs_skewt(z, nu, xi) - 1))
+            m = m + h*f*[1.0_dp, z, z**2]
+            c = c + h*f
+            if (mod(i, 1000) == 0 .and. abs(z) < 8) &
+                gap = max(gap, abs(c - 0.5_dp*h*f - std_cdf(z, nu, xi)))
+        end do
+        call check("skewed t density, two codes", worst, 0.0_dp, 1.0e-9_dp)
+        call check("skewed t total probability", m(0), 1.0_dp, 1.0e-5_dp)
+        call check("skewed t mean", m(1), 0.0_dp, 1.0e-4_dp)
+        call check("skewed t variance", m(2), 1.0_dp, 1.0e-3_dp)
+        call check("skewed t cdf", gap, 0.0_dp, 1.0e-5_dp)
+        call check("skewed t quantile", std_cdf(std_ppf(0.01_dp, nu, xi), nu, xi), 0.01_dp, 1.0e-9_dp)
+        ! recover the shape of simulated NAGARCH errors
+        g = gfit(family=fam_nagarch, omega=0.05_dp, alpha=0.05_dp, beta=0.85_dp, asym=1.0_dp)
+        hh = g%omega/(1 - family_persistence(g))
+        do i = 1, size(y)
+            y(i) = sqrt(hh)*std_ppf(runif(rng), nu, xi)
+            hh = next_h(g, hh, y(i))
+        end do
+        call family_fit(y, fam_nagarch, .true., g, skew=.true.)
+        call check("skewed t fit, nu", g%nu, nu, 1.2_dp)
+        call check("skewed t fit, xi", g%xi, xi, 0.04_dp)
+        call check("skewed t fit, theta", g%asym, 1.0_dp, 0.25_dp)
     end subroutine test_std
 
     subroutine test_family()

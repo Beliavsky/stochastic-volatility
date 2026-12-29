@@ -2,7 +2,8 @@
 !
 ! Usage: xsv_oos run model [file] [prefix] [ntrain] [nrefit]
 !        xsv_oos summary [file] [prefix] [benchmark]
-!   model    garch gjr nagarch, sv svsame svnext, each optionally with _t
+!   model    garch gjr nagarch, sv svsame svnext, each optionally with _t;
+!            also garch_st and nagarch_st, with skewed t errors
 !   file     csv of daily open, high, low, close, adjusted  (default SPY.csv)
 !   prefix   of the column names                            (default SPY)
 !   ntrain   returns before the first forecast              (default 2000)
@@ -22,8 +23,9 @@ program xsv_oos
     use sv_forecast
     use garch_family
     implicit none
-    character(len=12), parameter :: names(12) = [character(len=12) :: "garch", "garch_t", "gjr", &
-        "gjr_t", "nagarch", "nagarch_t", "sv", "sv_t", "svsame", "svsame_t", "svnext", "svnext_t"]
+    character(len=12), parameter :: names(14) = [character(len=12) :: "garch", "garch_t", "gjr", &
+        "gjr_t", "nagarch", "nagarch_t", "sv", "sv_t", "svsame", "svsame_t", "svnext", "svnext_t", &
+        "garch_st", "nagarch_st"]
     character(len=200) :: mode, file, prefix, model, arg
     integer :: ntrain, nrefit, narg
     integer, allocatable :: dates(:)
@@ -88,10 +90,11 @@ contains
         real(dp), allocatable :: y(:), h(:), mean(:)
         real(dp) :: per, hu, s
         integer :: n, t0, t1, t, k, j, i0, unit, fam
-        logical :: tdist, sv
+        logical :: tdist, sv, skew
         n = size(r)
         allocate(f(n), mean(n))
-        tdist = index(model, "_t") > 0
+        skew = index(model, "_st") > 0
+        tdist = index(model, "_t") > 0 .or. skew
         sv = model(1:2) == "sv"
         fam = fam_garch
         if (model(1:3) == "gjr") fam = fam_gjr
@@ -108,14 +111,14 @@ contains
                 call sv_forecasts(rng, y(i0:t1), p, 20000, t0 - i0 + 1, f(t0:t1))
                 print '(a,i9,5f9.4)', trim(model), dates(t0), p%mu, p%phi, p%sigma, p%rho, p%nu
             else
-                call family_fit(y(:t0-1), fam, tdist, g)
+                call family_fit(y(:t0-1), fam, tdist, g, skew)
                 h = y
                 call family_variances(y, g, h)
                 per = family_persistence(g)
                 hu = g%omega/(1.0_dp - per)
                 do t = t0, t1
-                    f(t)%logf = std_logpdf(y(t)/sqrt(h(t)), g%nu) - 0.5_dp*log(h(t))
-                    f(t)%u = std_cdf(y(t)/sqrt(h(t)), g%nu)
+                    f(t)%logf = std_logpdf(y(t)/sqrt(h(t)), g%nu, g%xi) - 0.5_dp*log(h(t))
+                    f(t)%u = std_cdf(y(t)/sqrt(h(t)), g%nu, g%xi)
                     do k = 1, nhor
                         s = 0.0_dp
                         do j = 0, horizons(k) - 1
@@ -125,10 +128,10 @@ contains
                     end do
                 end do
                 do k = 1, nlev
-                    f(t0:t1)%q(k) = sqrt(h(t0:t1))*std_ppf(var_levels(k), g%nu)
+                    f(t0:t1)%q(k) = sqrt(h(t0:t1))*std_ppf(var_levels(k), g%nu, g%xi)
                 end do
-                print '(a,i9,5f9.4,l3)', trim(model), dates(t0), g%omega, g%alpha, g%beta, &
-                    g%asym, g%nu, g%converged
+                print '(a,i9,6f9.4,l3)', trim(model), dates(t0), g%omega, g%alpha, g%beta, &
+                    g%asym, g%nu, g%xi, g%converged
             end if
         end do
         open (newunit=unit, file="oos_"//trim(model)//".csv", status="replace", action="write")

@@ -8,6 +8,7 @@ All sources are MIT licensed; the license texts are in `licenses/`.
 | `src/vendor/sv.f90` | garch-bfgs | `b51badf` | `log(y**2)` replaced by `log(y**2 + sv_offset)`; `sv_offset` is public, 0.001 by default |
 | `src/vendor/random.f90` | garch-bfgs | `b51badf` | trimmed to the normal, gamma and t routines |
 | `src/vendor/scifort_kinds.f90`, `scifort_random.f90` | [scifort](https://github.com/beliavsky/scifort) `kinds.f90`, `random.f90` | `6b1a747c` | none (renamed) |
+| `test/distributions.f90` | garch-bfgs | `b51badf` | none; used only by the tests |
 | `test/simulation_smoother.f90` | [fstatsmodels](https://github.com/beliavsky/fstatsmodels) | `3f3df2e` | none; used only by the tests |
 | `normal_ppf` in `src/sv_diagnostics.f90` | fstatsmodels `copula.f90` | `3f3df2e` | made elemental; both tails use one branch |
 

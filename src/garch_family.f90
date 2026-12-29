@@ -1,6 +1,8 @@
-! GARCH, GJR and NAGARCH (1,1) with normal or unit-variance t errors, for the
+! GARCH, GJR and NAGARCH (1,1) with normal, t or skewed t errors, for the
 ! forecast comparison. Normal versions minimise the objectives of garch-bfgs;
-! the t versions reuse its parameter transforms with a t likelihood.
+! the t versions reuse its parameter transforms with a t likelihood. The skewed
+! t is that of Fernandez and Steel, as in garch-bfgs. All errors have mean zero
+! and unit variance. GJR has no skewed version: its persistence would change.
 !
 !   garch    h(t+1) = omega + alpha*y**2 + beta*h
 !   gjr      h(t+1) = omega + (alpha + gamma*[y<0])*y**2 + beta*h
@@ -28,6 +30,7 @@ module garch_family
         real(dp) :: omega = 0.0_dp, alpha = 0.0_dp, beta = 0.0_dp
         real(dp) :: asym = 0.0_dp     ! gamma (gjr) or theta (nagarch)
         real(dp) :: nu = 0.0_dp       ! 0 means normal errors
+        real(dp) :: xi = 1.0_dp       ! skewness; below 1 is a longer left tail
         real(dp) :: loglik = 0.0_dp
         logical :: converged = .false.
     end type gfit
@@ -37,21 +40,27 @@ module garch_family
 
 contains
 
-    subroutine family_fit(y, family, tdist, f)
+    subroutine family_fit(y, family, tdist, f, skew)
         ! Maximum likelihood on demeaned percentage returns, several starts.
         real(dp), intent(in) :: y(:)
         integer, intent(in) :: family
         logical, intent(in) :: tdist
         type(gfit), intent(out) :: f
+        logical, intent(in), optional :: skew     ! needs tdist
         real(dp), parameter :: a0(3) = [0.05_dp, 0.10_dp, 0.03_dp]
         real(dp), parameter :: b0(3) = [0.90_dp, 0.80_dp, 0.93_dp]
-        real(dp) :: p(5), best, fo, s2
+        real(dp) :: p(6), best, fo, s2
         type(gfit) :: g
-        integer :: k, n, np, it
+        integer :: k, n, np, nq, it
         logical :: conv
         n = size(y)
         s2 = sum(y**2)/n
         np = merge(3, 4, family == fam_garch)
+        nq = merge(np + 1, np, tdist)
+        if (present(skew)) then
+            if (skew .and. (.not. tdist .or. family == fam_gjr)) error stop "family_fit: no such skewed model"
+            if (skew) nq = np + 2
+        end if
         obs = y
         obs_family = family
         best = huge(1.0_dp)
@@ -73,11 +82,11 @@ contains
             end select
             if (tdist) then
                 p(np+1) = log(6.0_dp/92.0_dp)
-                call bfgs_minimize_fd(t_obj, p(1:np+1), np + 1, 500, 1.0e-5_dp, fo, it, conv)
+                call bfgs_minimize_fd(t_obj, p(1:nq), nq, 500, 1.0e-5_dp, fo, it, conv)
             end if
             if (fo < best) then
                 best = fo
-                g = unpack_p(p(1:merge(np+1, np, tdist)))
+                g = unpack_p(p(1:nq))
                 g%converged = conv
                 g%loglik = -n*fo
             end if
@@ -98,6 +107,7 @@ contains
         end select
         ! nu in (2,100), the transform of garch_t.f90
         if (size(p) > np) f%nu = 2.0_dp + 98.0_dp/(1.0_dp + exp(-p(np+1)))
+        if (size(p) > np + 1) f%xi = exp(p(np+2))
     end function unpack_p
 
     subroutine t_obj(p, np, f)
@@ -147,13 +157,55 @@ contains
         call family_variances(y, f, h)
         l = 0.0_dp
         do t = 1, size(y)
-            l = l + std_logpdf(y(t)/sqrt(h(t)), f%nu) - 0.5_dp*log(h(t))
+            l = l + std_logpdf(y(t)/sqrt(h(t)), f%nu, f%xi) - 0.5_dp*log(h(t))
         end do
     end function family_loglik
 
-    ! Unit-variance normal (nu = 0) or t.
+    ! Unit-variance normal (nu = 0) or t, skewed when xi /= 1: with g the symmetric
+    ! density, w = m + s*z has density 2/(xi + 1/xi)*g(w/xi) for w > 0 and
+    ! 2/(xi + 1/xi)*g(w*xi) for w < 0.
 
-    pure real(dp) function std_logpdf(z, nu) result(f)
+    pure subroutine skew_moments(nu, xi, m, s)
+        ! Mean and standard deviation of w.
+        real(dp), intent(in) :: nu, xi
+        real(dp), intent(out) :: m, s
+        real(dp) :: m1
+        m1 = sqrt(2.0_dp/acos(-1.0_dp))
+        if (nu > 2.0_dp) m1 = 2.0_dp*sqrt((nu - 2.0_dp)/acos(-1.0_dp))/(nu - 1.0_dp) &
+            *exp(log_gamma(0.5_dp*(nu + 1.0_dp)) - log_gamma(0.5_dp*nu))
+        m = m1*(xi - 1.0_dp/xi)
+        s = sqrt((1.0_dp - m1**2)*(xi**2 + 1.0_dp/xi**2) + 2.0_dp*m1**2 - 1.0_dp)
+    end subroutine skew_moments
+
+    pure real(dp) function std_logpdf(z, nu, xi) result(f)
+        real(dp), intent(in) :: z, nu, xi
+        real(dp) :: m, s, w
+        if (xi == 1.0_dp) then
+            f = sym_logpdf(z, nu)
+            return
+        end if
+        call skew_moments(nu, xi, m, s)
+        w = m + s*z
+        f = log(2.0_dp*s/(xi + 1.0_dp/xi)) + sym_logpdf(merge(w/xi, w*xi, w > 0.0_dp), nu)
+    end function std_logpdf
+
+    pure real(dp) function std_cdf(z, nu, xi) result(p)
+        real(dp), intent(in) :: z, nu, xi
+        real(dp) :: m, s, w
+        if (xi == 1.0_dp) then
+            p = sym_cdf(z, nu)
+            return
+        end if
+        call skew_moments(nu, xi, m, s)
+        w = m + s*z
+        if (w < 0.0_dp) then
+            p = 2.0_dp/(1.0_dp + xi**2)*sym_cdf(w*xi, nu)
+        else
+            p = 1.0_dp - 2.0_dp*xi**2/(1.0_dp + xi**2)*sym_cdf(-w/xi, nu)
+        end if
+    end function std_cdf
+
+    pure real(dp) function sym_logpdf(z, nu) result(f)
         real(dp), intent(in) :: z, nu
         real(dp) :: c
         if (nu > 2.0_dp) then
@@ -162,9 +214,9 @@ contains
         else
             f = -0.5_dp*z*z - 0.918938533204672742_dp
         end if
-    end function std_logpdf
+    end function sym_logpdf
 
-    pure real(dp) function std_cdf(z, nu) result(p)
+    pure real(dp) function sym_cdf(z, nu) result(p)
         real(dp), intent(in) :: z, nu
         integer, parameter :: m = 200
         real(dp) :: a, h, s, c
@@ -184,13 +236,13 @@ contains
         end do
         p = c*s*h/3.0_dp
         if (z > 0.0_dp) p = 1.0_dp - p
-    end function std_cdf
+    end function sym_cdf
 
-    pure real(dp) function std_ppf(p, nu) result(z)
-        real(dp), intent(in) :: p, nu
+    pure real(dp) function std_ppf(p, nu, xi) result(z)
+        real(dp), intent(in) :: p, nu, xi
         real(dp) :: a, b
         integer :: k
-        if (nu <= 2.0_dp) then
+        if (nu <= 2.0_dp .and. xi == 1.0_dp) then
             z = normal_ppf(p)
             return
         end if
@@ -198,7 +250,7 @@ contains
         b = 50.0_dp
         do k = 1, 60
             z = 0.5_dp*(a + b)
-            if (std_cdf(z, nu) < p) then
+            if (std_cdf(z, nu, xi) < p) then
                 a = z
             else
                 b = z

@@ -73,7 +73,7 @@ Use `exact_mh` up to a few thousand returns. Beyond that `method_jpr` mixes abou
 
 `xsv_oos run <model>` writes one-day density, value-at-risk and 1, 5 and 20-day variance forecasts to
 `oos_<model>.csv`; `xsv_oos summary` compares the models that have been run. Models: `garch`, `gjr`,
-`nagarch`, `sv`, `svsame`, `svnext`, each also with `_t`. They can run at the same time in separate processes.
+`nagarch`, `sv`, `svsame`, `svnext`, each also with `_t` for t errors, and `garch_st` and `nagarch_st` with skewed t errors. They can run at the same time in separate processes.
 Parameters are re-estimated every 250 days on all earlier data, and the mean removed is that of the earlier data.
 
 Results for SPY, 5,400 forecasts from January 2001 to June 2022, first 2,000 returns for training:
@@ -82,10 +82,12 @@ Results for SPY, 5,400 forecasts from January 2001 to June 2022, first 2,000 ret
 |---|---|---|---|---|
 | `garch` | -278.6 (-8.1) | 0.399 | 2.04% | 5.85% |
 | `garch_t` | -152.1 (-9.8) | 0.404 | 1.54% | 6.39% |
+| `garch_st` | -117.9 (-7.1) | 0.403 | 1.26% | 5.81% |
 | `gjr` | -177.7 (-5.3) | 0.368 | 1.94% | 5.57% |
 | `gjr_t` | -48.2 (-5.7) | 0.369 | 1.35% | 6.00% |
 | `nagarch` | -112.3 (-3.8) | 0.359 | 1.98% | 5.89% |
 | `nagarch_t` | 0 | 0.360 | 1.50% | 6.28% |
+| **`nagarch_st`** | **+43.0 (7.4)** | 0.360 | 1.24% | 5.72% |
 | `sv` | -161.4 (-9.4) | 0.399 | 1.81% | 6.11% |
 | `sv_t` | -160.0 (-9.2) | 0.414 | 1.59% | 6.24% |
 | `svsame` | +6.7 (0.5) | 0.368 | 1.15% | 4.87% |
@@ -94,8 +96,9 @@ Results for SPY, 5,400 forecasts from January 2001 to June 2022, first 2,000 ret
 | `svnext_t` | -14.3 (-1.7) | 0.370 | 1.59% | 6.37% |
 
 The variance proxy is the squared overnight return plus the Garman-Klass estimate for the trading day.
-Lower QLIKE is better. Only the same-day SV models pass the coverage test at both levels, and every model
-fails the Kolmogorov-Smirnov test of its forecast probabilities. SV forecasts use posterior means of
+Lower QLIKE is better. `nagarch_st` has the best density forecasts: it beats the best SV model by 36 log
+points (t = 3.2), and is the only model to pass the Kolmogorov-Smirnov test of its forecast probabilities
+(narrowly). Only the same-day SV models pass the coverage test at both value-at-risk levels. SV forecasts use posterior means of
 the parameters, not the full posterior.
 
 ## Differences from the papers
