@@ -14,7 +14,7 @@ module sv_mixture
     use sv_types, only: sv_prior, mu_prior_prec, mu_prior_mean, log_prior_phi
     implicit none
     private
-    public :: mixture, mix_ksc, mix_ocsn
+    public :: mixture, mix_ksc, mix_ocsn, mix_noncentral
     public :: leverage_terms, draw_indicators, draw_states, collapsed_loglik, log_post_theta
 
     type :: mixture
@@ -201,5 +201,30 @@ contains
             - 0.5_dp*prior%sig_dof*th(2) - 0.5_dp*prior%sig_ss/omega
         if (size(th) > 2) lp = lp - 0.5_dp*prior%psi_p0*th(3)**2
     end subroutine log_post_theta
+
+    pure function mix_noncentral(beta, jmax) result(tab)
+        ! Normal mixture for log((beta + e)**2), e ~ N(0,1), the log of a
+        ! noncentral chi-square: Hiraki, Chib and Omori (2024), eq 9-10. Terms
+        ! 0..jmax (default 2) of the series in beta**2, each times mix_ocsn.
+        real(dp), intent(in) :: beta
+        integer, intent(in), optional :: jmax
+        type(mixture) :: tab, base
+        integer :: i, j, k, jm, n
+        jm = 2
+        if (present(jmax)) jm = jmax
+        base = mix_ocsn()
+        n = size(base%q)
+        allocate(tab%q(n*(jm+1)), tab%m(n*(jm+1)), tab%v(n*(jm+1)))
+        do j = 0, jm
+            do i = 1, n
+                k = i + n*j
+                tab%m(k) = base%m(i) + j*base%v(i)
+                tab%v(k) = base%v(i)
+                tab%q(k) = base%q(i)*(0.25_dp*beta**2)**j*exp(j*base%m(i) + 0.5_dp*j*j*base%v(i) &
+                    + log_gamma(0.5_dp) - log_gamma(j + 1.0_dp) - log_gamma(j + 0.5_dp))
+            end do
+        end do
+        tab%q = max(tab%q/sum(tab%q), tiny(1.0_dp))
+    end function mix_noncentral
 
 end module sv_mixture

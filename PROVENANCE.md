@@ -12,7 +12,12 @@ All sources are MIT licensed; the license texts are in `licenses/`.
 | `test/simulation_smoother.f90` | [fstatsmodels](https://github.com/beliavsky/fstatsmodels) | `3f3df2e` | none; used only by the tests |
 | `normal_ppf` in `src/sv_diagnostics.f90` | fstatsmodels `copula.f90` | `3f3df2e` | made elemental; both tails use one branch |
 
-The 10-component mixture constants in `src/sv_mixture.f90` are those of Omori, Chib,
-Shephard and Nakajima (2007), entered from memory rather than copied from the paper.
-`test_components` checks them against the exact log chi-square density.
-The leverage coefficients `exp(v/8)` and `exp(v/8)/2` were derived, not copied from that paper.
+The 10-component mixture constants in `src/sv_mixture.f90` are those of Omori, Chib, Shephard and Nakajima.
+They have been checked against Table 1 of the 2004 working paper, and `test_components` checks them against
+the exact log chi-square density. The leverage coefficients are computed from the formulas in its section 2.2.
+
+`mix_noncentral` follows equations 9 and 10 of Hiraki, Chib and Omori (2024). Their equation 15 has
+`exp(m)` in the drift where the derivation just above it, and their appendix B, have `exp(m/2)`; the code uses the latter.
+
+`src/intraday.f90` and `src/realized_garch.f90` were written for this project. `SPY_rv.csv` was computed by `xrealized` from
+one-minute Databento bars; the bars themselves are not included.

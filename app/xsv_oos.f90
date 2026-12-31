@@ -1,13 +1,18 @@
 ! Out-of-sample comparison of SV and GARCH models on daily returns.
 !
-! Usage: xsv_oos run model [file] [prefix] [ntrain] [nrefit]
+! Usage: xsv_oos run model [file] [prefix] [ntrain] [nrefit] [rv column]
 !        xsv_oos summary [file] [prefix] [benchmark]
 !   model    garch gjr nagarch, sv svsame svnext, each optionally with _t;
-!            also garch_st and nagarch_st, with skewed t errors
-!   file     csv of daily open, high, low, close, adjusted  (default SPY.csv)
+!            also garch_st and nagarch_st, with skewed t errors, and the models of
+!            sv_general: svnext_ln, svsp, svsp_t (two components, next-day leverage).
+!            With realized variances: svrv (Takahashi, Omori and Watanabe), svrvl
+!            and svrvl_t (with next-day leverage), rgarch, rgarch_t and rgarch_st
+!   file     csv of daily open, high, low, close, adjusted  (default SPY.csv).
+!            Close is used if there is no Adjusted column, as from xrealized
 !   prefix   of the column names                            (default SPY)
 !   ntrain   returns before the first forecast              (default 2000)
 !   nrefit   days between refits                            (default 250)
+!   rv column of the realized variances                     (default RV1)
 !   benchmark for the tests of equal accuracy               (default nagarch_t)
 !
 ! Each refit uses all returns before it, and removes their mean. Between
@@ -22,14 +27,18 @@ program xsv_oos
     use sv_mcmc,        only: sv_fit
     use sv_forecast
     use garch_family
+    use sv_general
+    use realized_garch
     implicit none
-    character(len=12), parameter :: names(14) = [character(len=12) :: "garch", "garch_t", "gjr", &
+    character(len=12), parameter :: names(23) = [character(len=12) :: "garch", "garch_t", "gjr", &
         "gjr_t", "nagarch", "nagarch_t", "sv", "sv_t", "svsame", "svsame_t", "svnext", "svnext_t", &
-        "garch_st", "nagarch_st"]
+        "garch_st", "nagarch_st", "svnext_ln", "svsp", "svsp_t", &
+        "svrv", "svrvl", "svrvl_t", "rgarch", "rgarch_t", "rgarch_st"]
+    character(len=200) :: rvcol
     character(len=200) :: mode, file, prefix, model, arg
     integer :: ntrain, nrefit, narg
     integer, allocatable :: dates(:)
-    real(dp), allocatable :: r(:), rv(:)
+    real(dp), allocatable :: r(:), rv(:), x(:)
 
     call get_command_argument(1, mode)
     narg = 2
@@ -38,9 +47,10 @@ program xsv_oos
         call get_command_argument(2, model)
         narg = 3
     end if
-    file = "SPY.csv"; prefix = "SPY"; ntrain = 2000; nrefit = 250
+    file = "SPY.csv"; prefix = "SPY"; ntrain = 2000; nrefit = 250; rvcol = "RV1"
     call get_command_argument(narg, arg); if (arg /= "") file = arg
     call get_command_argument(narg + 1, arg); if (arg /= "") prefix = arg
+    if (mode == "run") call get_command_argument(7, arg); if (mode == "run" .and. arg /= "") rvcol = arg
     call read_data()
     select case (mode)
     case ("run")
@@ -60,16 +70,25 @@ contains
 
     subroutine read_data()
         ! r: log returns in percent; rv: overnight return squared plus the
-        ! Garman-Klass variance of the trading day.
+        ! realized variance of the trading day if the file has it, otherwise the
+        ! Garman-Klass variance; x: log realized variance.
         integer, allocatable :: d(:)
         character(len=32), allocatable :: cols(:)
         real(dp), allocatable :: v(:,:)
-        character(len=40) :: want(5)
+        character(len=40) :: want(6)
         real(dp) :: oc, on
-        integer :: t, n
-        want = [character(len=40) :: trim(prefix)//".Open", trim(prefix)//".High", &
+        integer :: t, n, nw, unit
+        character(len=1024) :: head
+        nw = 5
+        want(:5) = [character(len=40) :: trim(prefix)//".Open", trim(prefix)//".High", &
             trim(prefix)//".Low", trim(prefix)//".Close", trim(prefix)//".Adjusted"]
-        call read_price_csv(trim(file), d, cols, v, selected_cols=want)
+        open (newunit=unit, file=trim(file), status="old", action="read")
+        read (unit, '(a)') head
+        close (unit)
+        if (index(head, ".Adjusted") == 0) want(5) = want(4)
+        if (index(head, "."//trim(rvcol)) > 0) nw = 6
+        want(6) = trim(prefix)//"."//trim(rvcol)
+        call read_price_csv(trim(file), d, cols, v, selected_cols=want(:nw))
         n = size(v, 1) - 1
         dates = d(2:)
         allocate(r(n), rv(n))
@@ -79,7 +98,9 @@ contains
             on = r(t) - oc
             rv(t) = on**2 + 0.5_dp*(100.0_dp*log(v(t+1,2)/v(t+1,3)))**2 &
                 - (2.0_dp*log(2.0_dp) - 1.0_dp)*oc**2
+            if (nw == 6) rv(t) = on**2 + v(t+1,6)
         end do
+        if (nw == 6) x = log(v(2:,6))
     end subroutine read_data
 
     subroutine run()
@@ -90,12 +111,27 @@ contains
         real(dp), allocatable :: y(:), h(:), mean(:)
         real(dp) :: per, hu, s
         integer :: n, t0, t1, t, k, j, i0, unit, fam
-        logical :: tdist, sv, skew
+        logical :: tdist, sv, skew, gen, rg
+        type(gsv_params) :: gp
+        type(gsv_model) :: md
+        type(rgfit) :: q
+        real(dp) :: ahead(horizons(nhor))
         n = size(r)
         allocate(f(n), mean(n))
         skew = index(model, "_st") > 0
         tdist = index(model, "_t") > 0 .or. skew
         sv = model(1:2) == "sv"
+        gen = any(model == [character(len=12) :: "svnext_ln", "svsp", "svsp_t", "svrv", "svrvl", "svrvl_t"])
+        rg = model(1:6) == "rgarch"
+        if (model(1:4) == "svrv") then
+            md%rv = rv_bias
+            md%leverage = model(1:5) == "svrvl"
+        end if
+        if ((rg .or. md%rv /= rv_none) .and. .not. allocated(x)) error stop "no realized variances in the file"
+        if (model(1:4) == "svsp") md%nc = 2
+        if (tdist) md%tail = tail_t
+        if (model == "svnext_ln") md%tail = tail_ln
+        gp%mu = -999.0_dp
         fam = fam_garch
         if (model(1:3) == "gjr") fam = fam_gjr
         if (model(1:7) == "nagarch") fam = fam_nagarch
@@ -105,11 +141,38 @@ contains
             t1 = min(n, t0 + nrefit - 1)
             mean(t0:t1) = sum(r(:t0-1))/(t0 - 1)
             y = r(:t1) - mean(t0)
-            if (sv) then
+            if (gen) then
+                i0 = max(1, t0 - 500)
+                if (md%rv /= rv_none) then
+                    call fit_general(rng, md, y(:t0-1), gp, x(:t0-1))
+                    call gsv_filter(rng, md, y(i0:t1), gp, 20000, s, f(t0:t1), t0 - i0 + 1, x(i0:t1))
+                else
+                    call fit_general(rng, md, y(:t0-1), gp)
+                    call gsv_filter(rng, md, y(i0:t1), gp, 20000, s, f(t0:t1), t0 - i0 + 1)
+                end if
+                print '(a,i9,11f9.4)', trim(model), dates(t0), gp
+            else if (sv) then
                 call fit_sv(rng, y(:t0-1), tdist, p)
                 i0 = max(1, t0 - 500)            ! long enough to forget the start
                 call sv_forecasts(rng, y(i0:t1), p, 20000, t0 - i0 + 1, f(t0:t1))
                 print '(a,i9,5f9.4)', trim(model), dates(t0), p%mu, p%phi, p%sigma, p%rho, p%nu
+            else if (rg) then
+                call rg_fit(y(:t0-1), x(:t0-1), tdist, skew, q)
+                h = y
+                call rg_logvar(x(:t1), q, h)
+                do t = t0, t1
+                    f(t)%logf = std_logpdf(y(t)*exp(-0.5_dp*h(t)), q%nu, q%skew) - 0.5_dp*h(t)
+                    f(t)%u = std_cdf(y(t)*exp(-0.5_dp*h(t)), q%nu, q%skew)
+                    call rg_variances_ahead(q, h(t), ahead)
+                    do k = 1, nhor
+                        f(t)%v(k) = sum(ahead(:horizons(k)))
+                    end do
+                    do k = 1, nlev
+                        f(t)%q(k) = exp(0.5_dp*h(t))*std_ppf(var_levels(k), q%nu, q%skew)
+                    end do
+                end do
+                print '(a,i9,10f9.4,l3)', trim(model), dates(t0), q%omega, q%beta, q%gamma, q%xi, &
+                    q%phi, q%tau1, q%tau2, q%su, q%nu, q%skew, q%converged
             else
                 call family_fit(y(:t0-1), fam, tdist, g, skew)
                 h = y
@@ -142,6 +205,25 @@ contains
         close (unit)
     end subroutine run
 
+    subroutine fit_general(rng, md, y, p, x)
+        ! As fit_sv, for the models of sv_general with the priors of that paper.
+        type(rng_state), intent(inout) :: rng
+        type(gsv_model), intent(in) :: md
+        real(dp), intent(in) :: y(:)
+        type(gsv_params), intent(inout) :: p
+        real(dp), intent(in), optional :: x(:)
+        type(gsv_options) :: opt
+        type(gsv_result) :: res
+        type(gsv_prior) :: pr
+        opt%use_start = p%mu > -900.0_dp
+        opt%nburn = merge(1500, 4000, opt%use_start)
+        opt%start = p
+        opt%nkeep = 10000
+        call gsv_fit(rng, md, y, opt, pr, res, x)
+        p = gsv_posterior_mean(res)
+        if (res%accept_block < 0.1_dp) print '(a,f7.4)', "WARNING: chain may be stuck, blocks accepted", res%accept_block
+    end subroutine fit_general
+
     subroutine fit_sv(rng, y, tdist, p)
         ! Posterior means; p starts the chain if it holds an earlier fit.
         type(rng_state), intent(inout) :: rng
@@ -172,8 +254,8 @@ contains
 
     subroutine summary()
         integer, parameter :: nper = 4
-        integer, parameter :: cut(nper+1) = [0, 20080101, 20110101, 20200101, 99999999]
-        character(len=9), parameter :: pname(nper) = ["2001-2007", "2008-2010", "2011-2019", "2020-2022"]
+        integer :: cut(nper+1) = [0, 20080101, 20110101, 20200101, 99999999]
+        character(len=9) :: pname(nper) = ["2001-2007", "2008-2010", "2011-2019", "2020-2022"]
         real(dp), allocatable :: a(:,:,:), px(:,:), ls(:,:), ql(:,:,:), tick(:,:,:), y(:)
         integer, allocatable :: d(:), id(:)
         real(dp) :: c, hit(nlev), pv(nlev), ks
@@ -208,6 +290,13 @@ contains
         end do
         n = size(d)
         y = a(:,1,1)
+        if (d(1) >= 20080101) then
+            ! those periods suit SPY.csv; for other samples, quarters of it
+            do k = 1, nper
+                cut(k) = d(1 + (k - 1)*n/nper)
+                write (pname(k), '(a,i6)') "to ", d(k*n/nper)/100
+            end do
+        end if
         i0 = findloc(dates, d(1), dim=1)
         b = findloc(names(id), trim(model), dim=1)
         if (b == 0) error stop "summary: benchmark has not been run"
@@ -232,7 +321,8 @@ contains
         end do
 
         print '(i0,a,i0,a,i0,2a)', n, " one-day forecasts, ", d(1), " to ", d(n), "; benchmark ", trim(model)
-        print '(a,f6.3)', "scale applied to the range-based variance:", c
+        print '(a,f6.3)', merge("scale applied to the realized variance:   ", &
+            "scale applied to the range-based variance:", allocated(x)), c
         print '(/,a)', "Log score: total log predictive density minus the benchmark's (higher is better)"
         print '(a12,a10,a8,4a11)', "model", "total", "t-stat", pname
         do i = 1, nm

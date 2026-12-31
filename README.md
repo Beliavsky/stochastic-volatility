@@ -5,6 +5,9 @@ Implements the estimation algorithms of
 - **JPR94**: Jacquier, Polson and Rossi, *Bayesian Analysis of Stochastic Volatility Models*
 - **KSC98**: Kim, Shephard and Chib, *Stochastic Volatility: Likelihood Inference and Comparison with ARCH Models*
 - **JPR04**: Jacquier, Polson and Rossi, *Bayesian analysis of stochastic volatility models with fat-tails and correlated errors*
+- **OCSN**: Omori, Chib, Shephard and Nakajima, *Stochastic volatility with leverage: fast likelihood inference* (2004 working paper)
+- **HCO**: Hiraki, Chib and Omori, *Stochastic volatility in mean: efficient analysis by a generalized mixture sampler* (2024)
+- **TOW**: Takahashi, Omori and Watanabe, *Estimating stochastic volatility models using daily returns and realized volatility simultaneously* (2007 working paper; 2009)
 
 ```
 y_t = exp(x_t/2) sqrt(lambda_t) z_t            returns in percent, demeaned
@@ -23,6 +26,11 @@ fpm run xsv_fit      --profile release -- SPY.csv SPY.Adjusted 1000 20000 nextda
 fpm run xsv_vs_garch --profile release -- SPY.csv SPY.Adjusted 1000 99
 fpm run xsv_oos      --profile release -- run nagarch_t
 fpm run xsv_oos      --profile release -- summary
+fpm run xsv_general  --profile release -- SPY.csv SPY.Adjusted 1000
+fpm run xsv_in_mean  --profile release -- SPY.csv SPY.Adjusted 1000
+fpm run xrealized    --profile release -- minute_bars.csv SPY_rv.csv
+fpm run xsv_realized --profile release -- SPY_rv.csv
+fpm run xsv_oos      --profile release -- run svrvl_t SPY_rv.csv SPY 300 50
 fpm run xsv_simulate --profile release -- 20 1000 10000
 fpm test             --profile release
 ```
@@ -69,11 +77,106 @@ so the draws are exact and need no weights. On SPY:
 
 Use `exact_mh` up to a few thousand returns. Beyond that `method_jpr` mixes about as well.
 
+### Extensions of OCSN
+
+`sv_general` has the models of OCSN section 5, with next-day leverage and their priors: one volatility
+component or the sum of two (`nc = 2`), each with its own persistence and leverage, and normal, t (`tail_t`) or
+normal log-normal (`tail_ln`) errors. `xsv_general` fits them and compares marginal likelihoods, as in their Table 5.
+
+```fortran
+call gsv_fit(rng, gsv_model(nc=2, tail=tail_t), y, gsv_options(), gsv_prior(), res)
+```
+
+- By default each sweep has the Metropolis correction described above. `exact_mh = .false.` gives the paper's
+  weights, which collapse when draws of `rho` come near -1: the log weights then fall by hundreds.
+- On long samples that correction, applied to all days at once, can reject for thousands of sweeps. Two more
+  exact steps follow it: states redrawn in blocks of about 100 days, and parameters updated given the states.
+  Two components with t errors still mix slowly; compare runs from different seeds.
+- Marginal likelihoods use importance sampling with the particle filter's unbiased likelihood, not the
+  method of Chib (1995), and come with a standard error.
+- Parameters are proposed from an adapted t distribution or random walk instead of a Laplace approximation.
+
+Log marginal likelihoods of `xsv_general` for SPY to June 2022, relative to leverage alone (simulation s.e. 0.04 to 0.10):
+
+| model | last 1,000 returns | last 3,000 returns |
+|---|---|---|
+| no leverage | -28.3 | -90.7 |
+| leverage | 0 | 0 |
+| leverage, t errors | +0.9 | +6.5 |
+| leverage, log-normal errors | -1.0 | +4.7 |
+| two components | +0.4 | +2.7 |
+| two components, t errors | +0.8 | +6.9 |
+| two components, log-normal errors | -1.0 | +4.9 |
+
+### Volatility in mean
+
+HCO let the mean of returns depend on volatility, `y_t = b*exp(h_t/2) + exp(h_t/2)*z_t`, so that `b` is a risk
+premium per unit of volatility. Use `gsv_model(mean=mean_vol)` for it and `mean_const` for a constant mean, with
+returns that have not been demeaned. `xsv_in_mean` compares zero, constant and volatility-dependent means.
+
+- The 30-component mixture for the log of a noncentral chi-square, which depends on `b`, is `mix_noncentral`.
+- As in the paper, volatility in mean is for normal errors. It can be combined with two components, which the
+  paper does not do. A constant mean can be combined with any errors.
+- The correction for the mixture is the paper's Algorithm 2 and 3 step, followed by the block and centred steps above.
+- Not translated: the paper's SVM II and III (mean in `exp(h_t)` or `h_t`), for which it gives no sampler, its
+  GARCH-in-mean and EGARCH-in-mean comparisons, and its bond data.
+
+Log marginal likelihoods of `xsv_in_mean` for SPY to June 2022, relative to leverage with a constant mean (simulation
+s.e. 0.04 to 0.11). A constant mean is preferred to one that rises with volatility:
+
+| | mean | last 1,000 returns | last 3,000 returns |
+|---|---|---|---|
+| no leverage | zero | -33.5 | -113.0 |
+| no leverage | constant | -22.3 | -80.7 |
+| no leverage | in volatility (SVM) | -30.2 | -96.4 |
+| leverage | zero | -2.1 | -6.8 |
+| leverage | constant | 0 | 0 |
+| leverage | in volatility (SVML) | -2.5 | -2.6 |
+| two components | constant | +0.3 | +2.8 |
+| two components | in volatility | -2.3 | -0.1 |
+
+On all 7,400 returns, the constant mean with leverage is 0.048% a day (90% interval 0.034 to 0.061), and `b` with
+leverage is 0.052 (0.033 to 0.072). Without leverage both are about 0.087.
+
+### Realized variance
+
+TOW observe a daily realized variance from intraday prices along with the return:
+
+```
+log(RV_t) = xi + h_t + u_t,   u_t ~ N(0, su**2)
+```
+
+`xi` is the net bias: negative because RV omits the overnight return, positive from microstructure noise. Use
+`gsv_model(rv=rv_bias)`, or `rv_plain` for `xi = 0`, and pass `log(RV)` as the argument `x` of `gsv_fit`, `gsv_filter` and
+`gsv_marglik`. It can be combined with leverage, heavy tails and two components, which the paper does not do.
+
+- The equation is linear in the state, so it is one more observation for the Kalman filter. The paper samples
+  the states by the method of Shephard and Pitt instead.
+- The paper does not give its priors. Here `xi ~ N(0,1)` and `su**2 ~ IG(2.5, 0.15)`; the others are those of OCSN.
+- `xrealized` makes the daily file from one-minute bars with UTC times. `SPY_rv.csv` covers 28 March 2023 to
+  2 June 2026. Its prices are not adjusted for dividends.
+
+Results for SPY, 797 returns (`xsv_realized`, posterior means):
+
+| | phi | sigma | rho | xi | su | log marginal likelihood |
+|---|---|---|---|---|---|---|
+| RV1, no bias | 0.855 | 0.391 | | | 0.348 | -1632.2 |
+| RV1, bias (SV-RVC) | 0.852 | 0.395 | | -0.490 | 0.335 | -1585.9 |
+| RV1, bias, leverage | 0.872 | 0.327 | -0.449 | -0.489 | 0.397 | **-1561.3** |
+| RV1, bias, leverage, t | 0.874 | 0.323 | -0.462 | -0.401 | 0.399 | -1561.5 |
+| RV5, bias, leverage | 0.854 | 0.357 | -0.473 | -0.546 | 0.453 | -1648.4 |
+
+The marginal likelihoods are for returns and RV together. They can be compared only between models of the same
+RV series, so not between RV1 and RV5, nor with models of the returns alone.
+
 ## Out-of-sample comparison
 
 `xsv_oos run <model>` writes one-day density, value-at-risk and 1, 5 and 20-day variance forecasts to
 `oos_<model>.csv`; `xsv_oos summary` compares the models that have been run. Models: `garch`, `gjr`,
-`nagarch`, `sv`, `svsame`, `svnext`, each also with `_t` for t errors, and `garch_st` and `nagarch_st` with skewed t errors. They can run at the same time in separate processes.
+`nagarch`, `sv`, `svsame`, `svnext`, each also with `_t` for t errors, and `garch_st` and `nagarch_st` with skewed t errors.
+Also `svnext_ln`, `svsp` and `svsp_t` from `sv_general` (log-normal errors; two components), and, for files with realized
+variances, `svrv` (SV-RVC), `svrvl` and `svrvl_t` (with next-day leverage, and t errors) and the realized GARCH of Hansen, Huang
+and Shek (2012), `rgarch`, `rgarch_t` and `rgarch_st`. They can run at the same time in separate processes.
 Parameters are re-estimated every 250 days on all earlier data, and the mean removed is that of the earlier data.
 
 Results for SPY, 5,400 forecasts from January 2001 to June 2022, first 2,000 returns for training:
@@ -94,12 +197,34 @@ Results for SPY, 5,400 forecasts from January 2001 to June 2022, first 2,000 ret
 | `svsame_t` | +7.1 (0.6) | 0.374 | 0.94% | 4.63% |
 | `svnext` | -26.5 (-2.8) | 0.365 | 1.91% | 6.33% |
 | `svnext_t` | -14.3 (-1.7) | 0.370 | 1.59% | 6.37% |
+| `svnext_ln` | -16.8 (-2.0) | 0.371 | 1.52% | 6.41% |
+| `svsp` | -17.2 (-1.6) | 0.369 | 1.67% | 6.39% |
+| `svsp_t` | +7.9 (0.6) | 0.355 | 1.80% | 6.35% |
 
 The variance proxy is the squared overnight return plus the Garman-Klass estimate for the trading day.
-Lower QLIKE is better. `nagarch_st` has the best density forecasts: it beats the best SV model by 36 log
-points (t = 3.2), and is the only model to pass the Kolmogorov-Smirnov test of its forecast probabilities
+Lower QLIKE is better. `nagarch_st` has the best density forecasts: it beats the best SV model, `svsp_t`, by 35 log
+points (t = 2.4), and is the only model to pass the Kolmogorov-Smirnov test of its forecast probabilities
 (narrowly). Only the same-day SV models pass the coverage test at both value-at-risk levels. SV forecasts use posterior means of
 the parameters, not the full posterior.
+
+### With realized variances
+
+SPY, 497 forecasts from June 2024 to June 2026 with parameters re-estimated every 50 days. The first fit has only 300
+returns, and few differences are significant. The variance proxy here is the squared overnight return plus RV1, which
+favours models that use RV1, so QLIKE against the squared daily return is also shown.
+
+| model | log score vs `nagarch_st` (t-stat) | QLIKE, 1 day | 1 day, y**2 | 5 days | 20 days | 1% VaR hits | 5% VaR hits |
+|---|---|---|---|---|---|---|---|
+| `nagarch_st` | 0 | 0.447 | 0.682 | 0.343 | **0.303** | 2.41% | 6.64% |
+| `gjr_t` | -6.5 (-0.9) | 0.361 | 0.688 | **0.280** | 0.323 | 2.41% | 7.65% |
+| `svnext` | -16.8 (-2.1) | 0.437 | 0.731 | 0.385 | 0.428 | 3.02% | 7.44% |
+| `svnext_t` | -18.9 (-1.8) | 0.497 | 0.777 | 0.428 | 0.448 | 3.22% | 7.44% |
+| `svrv` | +1.4 (0.2) | 0.339 | 0.657 | 0.314 | 0.427 | 2.21% | 7.44% |
+| `svrvl` | +1.6 (0.2) | 0.326 | **0.637** | 0.304 | 0.412 | 2.62% | 7.44% |
+| `svrvl_t` | +7.2 (0.9) | **0.326** | **0.637** | 0.304 | 0.409 | 2.01% | 7.44% |
+| `rgarch` | -27.8 (-1.6) | 0.383 | 0.703 | 0.373 | 0.474 | 2.21% | 7.04% |
+| `rgarch_t` | +3.8 (0.6) | 0.356 | 0.673 | 0.336 | 0.437 | 2.21% | 7.24% |
+| `rgarch_st` | **+9.2 (1.5)** | 0.353 | 0.670 | 0.332 | 0.434 | 1.81% | 6.24% |
 
 ## Differences from the papers
 
@@ -146,6 +271,9 @@ the parameters, not the full posterior.
 - `test_geweke`: joint-distribution test of the exact samplers in ten configurations
 - `test_leverage`: next-day leverage, all samplers against each other, with marginal likelihoods
 - `test_posteriors`: all samplers against a numerically integrated posterior
+- `test_general`: the OCSN, HCO and TOW models: joint-distribution tests of 14 models, filter, forecasts, marginal likelihood.
+  Any argument runs only the tests with realized variances
+- `test_realized`: the reader of one-minute bars, and realized GARCH against simulation
 - `test_forecast`: GARCH family fits and forecasts, and SV forecasts, against simulation
 - `test_bayes_factors`: JPR04 Bayes factors against marginal likelihoods
 
