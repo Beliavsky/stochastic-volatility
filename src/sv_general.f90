@@ -43,7 +43,7 @@ module sv_general
     public :: tail_none, tail_t, tail_ln, mean_none, mean_const, mean_vol, npar, par_names
     public :: gsv_fit, gsv_init, gsv_sweep, gsv_filter, gsv_marglik, gsv_kalman
     public :: rv_none, rv_plain, rv_bias, gsv_simulate_x
-    public :: gsv_simulate, gsv_simulate_y, gsv_simulate_prior, gsv_posterior_mean, params_from
+    public :: gsv_simulate, gsv_simulate_y, gsv_simulate_prior, gsv_posterior_mean, params_from, shock_mean
 
     integer, parameter :: tail_none = 0, tail_t = 1, tail_ln = 2
     integer, parameter :: mean_none = 0, mean_const = 1, mean_vol = 2

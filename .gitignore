@@ -3,3 +3,4 @@ build/
 *.o
 sv_volatility.csv
 oos_*.csv
+futures_*.csv

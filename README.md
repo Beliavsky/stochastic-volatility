@@ -8,6 +8,7 @@ Implements the estimation algorithms of
 - **OCSN**: Omori, Chib, Shephard and Nakajima, *Stochastic volatility with leverage: fast likelihood inference* (2004 working paper)
 - **HCO**: Hiraki, Chib and Omori, *Stochastic volatility in mean: efficient analysis by a generalized mixture sampler* (2024)
 - **TOW**: Takahashi, Omori and Watanabe, *Estimating stochastic volatility models using daily returns and realized volatility simultaneously* (2007 working paper; 2009)
+- **YO**: Yamauchi and Omori, *Dynamic factor, leverage and realized covariances in multivariate stochastic volatility* (2021, [arXiv:2011.06909](https://arxiv.org/abs/2011.06909)); only the factor model for daily returns
 
 ```
 y_t = exp(x_t/2) sqrt(lambda_t) z_t            returns in percent, demeaned
@@ -31,6 +32,8 @@ fpm run xsv_in_mean  --profile release -- SPY.csv SPY.Adjusted 1000
 fpm run xrealized    --profile release -- minute_bars.csv SPY_rv.csv
 fpm run xsv_realized --profile release -- SPY_rv.csv
 fpm run xsv_oos      --profile release -- run svrvl_t SPY_rv.csv SPY 300 50
+fpm run xfutures     --profile release -- directory_of_15_minute_bars
+fpm run xfactor_sv   --profile release -- ES,TY,GC t 6000
 fpm run xsv_simulate --profile release -- 20 1000 10000
 fpm test             --profile release
 ```
@@ -169,6 +172,27 @@ Results for SPY, 797 returns (`xsv_realized`, posterior means):
 The marginal likelihoods are for returns and RV together. They can be compared only between models of the same
 RV series, so not between RV1 and RV5, nor with models of the returns alone.
 
+### Factor model for several series
+
+`factor_sv` has `y_t = B*f_t + e_t`, where each factor and each `e_i` is a univariate stochastic volatility process of
+`sv_general`, the factors with next-day leverage. `xfutures` makes daily returns and realized covariances (9:30 to 16:00 New York
+time) from 15-minute bars of individual futures contracts, without false returns at the rolls. `xfactor_sv` fits the model to them.
+
+- **Loadings** are free except for a 1 on one anchor series per factor. YO use a lower triangular `B`, with which the
+  covariance of the first two series could never change sign.
+- **Not implemented:** the factors' mean and autoregression, and YO's realized factor and realized covariances.
+
+Correlation of ES and TY, September 2009 to December 2024, seven futures (ES, TY, GC, CL, HG, EU, JY), t errors:
+
+| year | 2 factors | 3 factors | 4 factors | returns |
+|---|---|---|---|---|
+| 2011 | -0.38 | -0.40 | -0.59 | -0.65 |
+| 2022 | -0.17 | -0.05 | -0.11 | 0.21 |
+| 2024 | -0.21 | -0.11 | -0.08 | 0.04 |
+
+Three factors follow the direction of the change but not all of it, and a fourth adds little. With three or four factors some
+parameters have only about 10 effective draws out of 6,000. Smoothed correlations from two seeds differ by less than 0.01 on average.
+
 ## Out-of-sample comparison
 
 `xsv_oos run <model>` writes one-day density, value-at-risk and 1, 5 and 20-day variance forecasts to
@@ -274,6 +298,7 @@ favours models that use RV1, so QLIKE against the squared daily return is also s
 - `test_general`: the OCSN, HCO and TOW models: joint-distribution tests of 14 models, filter, forecasts, marginal likelihood.
   Any argument runs only the tests with realized variances
 - `test_realized`: the reader of one-minute bars, and realized GARCH against simulation
+- `test_factor`: joint-distribution tests of the factor model, recovery of known loadings, and the reader of futures contracts
 - `test_forecast`: GARCH family fits and forecasts, and SV forecasts, against simulation
 - `test_bayes_factors`: JPR04 Bayes factors against marginal likelihoods
 
