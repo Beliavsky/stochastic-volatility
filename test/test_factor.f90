@@ -8,9 +8,11 @@ program test_factor
     use sv_diagnostics, only: inefficiency
     use futures
     use factor_sv
+    use dlm_cholesky, only: dlm_scores
     implicit none
     integer :: nfail = 0
     call test_rolls()
+    call test_dlm()
     if (command_argument_count() == 0) then
         call geweke("one factor", 1, .false.)
         call geweke("two factors", 2, .false.)
@@ -64,6 +66,25 @@ contains
             close (unit, status="delete")
         end do
     end subroutine test_rolls
+
+    subroutine test_dlm()
+        ! Without discounting, the scores add up to the log marginal likelihood
+        ! of a regression with a normal inverse gamma prior.
+        integer, parameter :: n = 50
+        type(rng_state) :: rng
+        real(dp) :: y(n), x(n,1), score(n), prec, f
+        integer :: i
+        call rng_init(rng, 5)
+        do i = 1, n
+            x(i,1) = rnorm(rng)
+            y(i) = 0.7_dp*x(i,1) + 0.5_dp*rnorm(rng)
+        end do
+        prec = 1.0_dp + sum(x**2)
+        f = log_gamma(0.5_dp*(5 + n)) - log_gamma(2.5_dp) + 2.5_dp*log(5.0_dp) - 0.5_dp*n*log(acos(-1.0_dp)) &
+            - 0.5_dp*log(prec) - 0.5_dp*(5 + n)*log(5.0_dp + sum(y**2) - sum(x(:,1)*y)**2/prec)
+        call dlm_scores(y, x, 1.0_dp, 1.0_dp, score)
+        call check("discount filter: marginal likelihood", sum(score), f, 1.0e-8_dp)
+    end subroutine test_dlm
 
     subroutine write_contract(file, p, vol)
         ! Each session opens 1 below its close p and gets there at 12:00. There
