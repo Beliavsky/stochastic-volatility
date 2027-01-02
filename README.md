@@ -34,6 +34,8 @@ fpm run xsv_realized --profile release -- SPY_rv.csv
 fpm run xsv_oos      --profile release -- run svrvl_t SPY_rv.csv SPY 300 50
 fpm run xfutures     --profile release -- directory_of_15_minute_bars
 fpm run xfactor_sv   --profile release -- ES,TY,GC t 6000
+fpm run xorder       --profile release
+fpm run xcov_oos     --profile release -- 5000
 fpm run xsv_simulate --profile release -- 20 1000 10000
 fpm test             --profile release
 ```
@@ -250,6 +252,28 @@ favours models that use RV1, so QLIKE against the squared daily return is also s
 | `rgarch_t` | +3.8 (0.6) | 0.356 | 0.673 | 0.336 | 0.437 | 2.21% | 7.24% |
 | `rgarch_st` | **+9.2 (1.5)** | 0.353 | 0.670 | 0.332 | 0.434 | 1.81% | 6.24% |
 
+### Covariance matrices
+
+`xcov_oos` compares day-ahead forecasts of the covariance matrix of the seven futures: 1,730 test days from 2018 to 2024,
+with constants tuned on the days before. Differences are from `filter`, with t-statistics in parentheses. The portfolio has
+minimum forecast variance, with each series first scaled to equal risk.
+
+| model | log score | QLIKE per day | portfolio sd, % a year |
+|---|---|---|---|
+| **`realized`**: weighted average of realized covariances, scaled to the returns | **+289.6 (6.6)** | **-0.218 (-2.9)** | **8.06 (-2.3)** |
+| `dcc`: GJR variances with t errors, dynamic conditional correlations | +139.3 (3.4) | -0.068 (-0.9) | 8.35 (-0.9) |
+| `filter-av`: `filter` averaged over 200 random orders | +57.9 (3.4) | -0.085 (-3.1) | 8.33 (-2.9) |
+| `filter`: Cholesky regressions with drifting coefficients and variances | 0 | 0 | 8.46 |
+| `factor`: three-factor SV, t errors, refitted four times | -107.1 (-1.2) | +0.246 (1.3) | 8.48 (0.1) |
+| `rolling`: last 90 days | -308.5 (-5.1) | +1.052 (3.5) | 8.45 (-0.1) |
+| `static`: all earlier days | -871.0 (-9.6) | +2.694 (4.3) | 9.59 (5.0) |
+
+The factor model has fixed loadings and misses the change in sign of the stock-bond correlation: it forecasts -0.15 on average
+from July 2023, against 0.16 in the returns and 0.14 from `realized`. Its forecasts use posterior means of the parameters.
+
+`xorder` scores all 5,040 orders of the series in `filter`. Drifting coefficients add 274 to the log score of the test days
+(t = 7.0). The order matters much less: the best one in training did not beat ES, TY, GC, CL, EU, JY, HG.
+
 ## Differences from the papers
 
 1. **JPR04 `lambda` and `nu` draws** (eqs. 6-7) ignore `rho`. Here `lambda` is drawn exactly from its
@@ -298,7 +322,8 @@ favours models that use RV1, so QLIKE against the squared daily return is also s
 - `test_general`: the OCSN, HCO and TOW models: joint-distribution tests of 14 models, filter, forecasts, marginal likelihood.
   Any argument runs only the tests with realized variances
 - `test_realized`: the reader of one-minute bars, and realized GARCH against simulation
-- `test_factor`: joint-distribution tests of the factor model, recovery of known loadings, and the reader of futures contracts
+- `test_factor`: joint-distribution tests of the factor model, recovery of known loadings, its particle filter, the
+  Cholesky filter, and the reader of futures contracts
 - `test_forecast`: GARCH family fits and forecasts, and SV forecasts, against simulation
 - `test_bayes_factors`: JPR04 Bayes factors against marginal likelihoods
 

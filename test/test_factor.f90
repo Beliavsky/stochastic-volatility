@@ -8,11 +8,14 @@ program test_factor
     use sv_diagnostics, only: inefficiency
     use futures
     use factor_sv
-    use dlm_cholesky, only: dlm_scores
+    use dlm_cholesky, only: dlm_scores, dlm_cov
+    use cov_forecast, only: mvt_logpdf, min_var_weights
     implicit none
     integer :: nfail = 0
     call test_rolls()
     call test_dlm()
+    call test_filter()
+    call test_filter_tails()
     if (command_argument_count() == 0) then
         call geweke("one factor", 1, .false.)
         call geweke("two factors", 2, .false.)
@@ -85,6 +88,86 @@ contains
         call dlm_scores(y, x, 1.0_dp, 1.0_dp, score)
         call check("discount filter: marginal likelihood", sum(score), f, 1.0e-8_dp)
     end subroutine test_dlm
+
+    subroutine test_filter()
+        ! Constant volatilities: the filter must give the normal density with
+        ! the known covariance matrix. Then the covariances of dlm_cov, whose
+        ! coefficients settle at known values without discounting.
+        integer, parameter :: n = 4000, p = 3, q = 2
+        type(rng_state) :: rng
+        type(fsv_params) :: d
+        real(dp) :: y(n,p), h(p,p,n), sc(n), c(p,p), f(q), w(p), s
+        integer :: t, i
+        call rng_init(rng, 23)
+        d%b = reshape([1.0_dp, 0.5_dp, -0.4_dp, 0.3_dp, 1.0_dp, 0.8_dp], [p, q])
+        allocate(d%e(nfpar,p), d%f(nfpar,q))
+        d%e = spread([-1.0_dp, 0.5_dp, 1.0e-6_dp, 0.0_dp, 0.0_dp], 2, p)
+        d%f = spread([0.2_dp, 0.5_dp, 1.0e-6_dp, -0.5_dp, 0.0_dp], 2, q)
+        c = exp(0.2_dp)*matmul(d%b, transpose(d%b))
+        do i = 1, p
+            c(i,i) = c(i,i) + exp(-1.0_dp)
+        end do
+        do t = 1, n
+            do i = 1, q
+                f(i) = exp(0.1_dp)*rnorm(rng)
+            end do
+            do i = 1, p
+                y(t,i) = sum(d%b(i,:)*f) + exp(-0.5_dp)*rnorm(rng)
+            end do
+        end do
+        call fsv_filter(rng, d, y(:20,:), 50, h(:,:,:20), sc(:20))
+        s = 0.0_dp
+        do t = 1, 20
+            s = s + mvt_logpdf(y(t,:), c, 1.0e7_dp)
+        end do
+        call check("factor filter: log density", sum(sc(:20)), s, 1.0e-2_dp)
+        call check("factor filter: covariances", maxval(abs(h(:,:,20) - c)), 0.0_dp, 1.0e-4_dp)
+        call dlm_cov(y, [2, 3, 1], 1.0_dp, 0.9995_dp, h, sc)
+        call check("discount filter: covariances", maxval(abs(h(:,:,n) - c)), 0.0_dp, 0.2_dp)
+        call check("discount filter: symmetric", maxval(abs(h(:,:,n) - transpose(h(:,:,n)))), 0.0_dp, 1.0e-12_dp)
+        w = min_var_weights(c)
+        s = sum(w*matmul(c, w))
+        call check("minimum variance: first-order condition", maxval(abs(matmul(c, w) - s)), 0.0_dp, 1.0e-10_dp)
+    end subroutine test_filter
+
+    subroutine test_filter_tails()
+        ! With persistent volatility, leverage and t errors, portfolio returns
+        ! scaled by the forecast covariances must have unit variance, and wrong
+        ! parameters must score lower.
+        integer, parameter :: n = 3000, p = 3, q = 1
+        type(rng_state) :: rng
+        type(fsv_params) :: d, bad
+        real(dp) :: y(n,p), h(p,p,n), sc(n), sb(n), lv(p+q), z, par(nfpar,p+q), x(p+q), r(n), w(p)
+        integer :: t, k
+        call rng_init(rng, 29)
+        d%b = reshape([1.0_dp, 0.7_dp, -0.5_dp], [p, q])
+        allocate(d%e(nfpar,p), d%f(nfpar,q))
+        d%e = spread([-1.0_dp, 0.95_dp, 0.25_dp, 0.0_dp, 8.0_dp], 2, p)
+        d%f = spread([0.0_dp, 0.95_dp, 0.3_dp, -0.7_dp, 8.0_dp], 2, q)
+        par(:,:p) = d%e
+        par(:,p+1:) = d%f
+        lv = par(1,:)
+        do t = 1, n
+            do k = 1, p + q
+                z = rnorm(rng)
+                x(k) = exp(0.5_dp*lv(k))*z*sqrt(0.5_dp*par(5,k)/rgamma(rng, 0.5_dp*par(5,k)))
+                lv(k) = par(1,k) + par(2,k)*(lv(k) - par(1,k)) + par(3,k)*(par(4,k)*z &
+                    + sqrt(1.0_dp - par(4,k)**2)*rnorm(rng))
+            end do
+            y(t,:) = x(:p) + d%b(:,1)*x(p+1)
+        end do
+        call fsv_filter(rng, d, y, 2000, h, sc)
+        do t = 1, n
+            w = min_var_weights(h(:,:,t))
+            r(t) = sum(w*y(t,:))**2/sum(w*matmul(h(:,:,t), w))
+        end do
+        call check("factor filter: scaled portfolio variance", sum(r)/n, 1.0_dp, 0.12_dp)
+        bad = d
+        bad%f(4,1) = 0.7_dp
+        call fsv_filter(rng, bad, y, 2000, h, sb)
+        print '(a,f8.1)', "     log score lost with the wrong sign of leverage:", sum(sc) - sum(sb)
+        if (sum(sc) < sum(sb) + 5.0_dp) nfail = nfail + 1
+    end subroutine test_filter_tails
 
     subroutine write_contract(file, p, vol)
         ! Each session opens 1 below its close p and gets there at 12:00. There

@@ -21,12 +21,13 @@
 !   loadings of column j divided by c.
 module factor_sv
     use kind_mod,   only: dp
-    use sv_rng,     only: rng_state, runif, rnorm
+    use sv_rng,     only: rng_state, runif, rnorm, rgamma
     use sv_general, only: gsv_model, gsv_params, gsv_prior, gsv_options, gsv_chain, gsv_init, gsv_sweep, &
         gsv_simulate, gsv_simulate_y, gsv_simulate_prior, shock_mean, tail_none, tail_t
     implicit none
     private
     public :: fsv_model, fsv_prior, fsv_options, fsv_chain, fsv_result
+    public :: fsv_params, fsv_posterior_mean, fsv_filter
     public :: fsv_init, fsv_sweep, fsv_fit, fsv_cov, fsv_simulate_prior, fsv_simulate_y, nfpar, fpar_names
 
     integer, parameter :: nfpar = 5
@@ -58,6 +59,11 @@ module factor_sv
         real(dp), allocatable :: sc(:)           ! step sizes of the scale moves
         logical :: adapting = .true.
     end type fsv_chain
+
+    type :: fsv_params
+        real(dp), allocatable :: b(:,:)          ! (p,q)
+        real(dp), allocatable :: e(:,:), f(:,:)  ! (nfpar,p), (nfpar,q); nu = 0 is normal
+    end type fsv_params
 
     type :: fsv_result
         type(fsv_model) :: model
@@ -355,6 +361,122 @@ contains
         real(dp) :: d(nfpar)
         d = [p%mu, p%phi(1), p%sigma(1), p%rho(1), p%tail]
     end function pars
+
+    pure function fsv_posterior_mean(res) result(d)
+        type(fsv_result), intent(in) :: res
+        type(fsv_params) :: d
+        d%b = sum(res%b, dim=1)/size(res%b, 1)
+        d%e = sum(res%e, dim=1)/size(res%e, 1)
+        d%f = sum(res%f, dim=1)/size(res%f, 1)
+    end function fsv_posterior_mean
+
+    subroutine fsv_filter(rng, d, y, m, h, score)
+        ! Particle filter with m particles and fixed parameters. The particles
+        ! are the log variances and the lambdas of the t errors; the factors are
+        ! integrated out of the density of the returns, then drawn, because the
+        ! next variances depend on them through the leverage.
+        ! h(:,:,t): covariance matrix forecast on day t-1; score(t): log density.
+        type(rng_state), intent(inout) :: rng
+        type(fsv_params), intent(in) :: d
+        real(dp), intent(in) :: y(:,:)           ! (n,p)
+        integer, intent(in) :: m
+        real(dp), intent(out) :: h(:,:,:), score(:)
+        real(dp), dimension(size(d%b,1)+size(d%b,2),m) :: lv, new, s2
+        real(dp), dimension(size(d%b,1)+size(d%b,2)) :: vm, inf
+        real(dp) :: par(nfpar,size(d%b,1)+size(d%b,2)), w(m), mx, u, cum, tot, f(size(d%b,2)), z
+        integer :: t, i, j, k, a, p, q
+        p = size(d%b, 1)
+        q = size(d%b, 2)
+        par(:,1:p) = d%e
+        par(:,p+1:) = d%f
+        do k = 1, p + q
+            inf(k) = 1.0_dp
+            if (par(5,k) > 0.0_dp) inf(k) = par(5,k)/(par(5,k) - 2.0_dp)
+            do a = 1, m
+                lv(k,a) = par(1,k) + par(3,k)/sqrt(1.0_dp - par(2,k)**2)*rnorm(rng)
+            end do
+        end do
+        do t = 1, size(y, 1)
+            vm = 0.0_dp
+            do a = 1, m
+                s2(:,a) = exp(lv(:,a))
+                vm = vm + s2(:,a)*inf/m
+                do k = 1, p + q
+                    if (par(5,k) > 0.0_dp) s2(k,a) = s2(k,a)*0.5_dp*par(5,k)/rgamma(rng, 0.5_dp*par(5,k))
+                end do
+                w(a) = log_density(y(t,:), s2(:,a))
+            end do
+            h(:,:,t) = 0.0_dp
+            do j = 1, q
+                do i = 1, p
+                    h(:,i,t) = h(:,i,t) + vm(p+j)*d%b(:,j)*d%b(i,j)
+                end do
+            end do
+            do i = 1, p
+                h(i,i,t) = h(i,i,t) + vm(i)
+            end do
+            mx = maxval(w)
+            w = exp(w - mx)
+            tot = sum(w)
+            score(t) = mx + log(tot/m)
+            ! systematic resampling, then the factors and the next variances
+            u = runif(rng)
+            a = 1
+            cum = w(1)
+            do i = 1, m
+                do while (cum*m < (i - 1 + u)*tot .and. a < m)
+                    a = a + 1
+                    cum = cum + w(a)
+                end do
+                call draw_f(y(t,:), s2(:,a), f)
+                do k = 1, p + q
+                    z = rnorm(rng)
+                    if (k > p) z = par(4,k)*f(k-p)/sqrt(s2(k,a)) + sqrt(1.0_dp - par(4,k)**2)*z
+                    new(k,i) = par(1,k) + par(2,k)*(lv(k,a) - par(1,k)) + par(3,k)*z
+                end do
+            end do
+            lv = new
+        end do
+    contains
+        subroutine precision_of_f(yt, s, prec, c)
+            ! given the returns and the variances
+            real(dp), intent(in) :: yt(:), s(:)
+            real(dp), intent(out) :: prec(:,:), c(:)
+            integer :: j, k
+            do j = 1, q
+                do k = 1, j
+                    prec(j,k) = sum(d%b(:,j)*d%b(:,k)/s(:p))
+                end do
+                prec(j,j) = prec(j,j) + 1.0_dp/s(p+j)
+                c(j) = sum(d%b(:,j)*yt/s(:p))
+            end do
+        end subroutine precision_of_f
+
+        real(dp) function log_density(yt, s) result(g)
+            ! N(0, B*diag(s(p+1:))*B' + diag(s(:p)))
+            real(dp), intent(in) :: yt(:), s(:)
+            real(dp) :: l(q,q), prec(q,q), c(q), x(q)
+            integer :: i, j
+            call precision_of_f(yt, s, prec, c)
+            g = -0.5_dp*(p*log(2.0_dp*acos(-1.0_dp)) + sum(log(s)) + sum(yt**2/s(:p)))
+            do j = 1, q
+                l(j,j) = sqrt(prec(j,j) - sum(l(j,1:j-1)**2))
+                do i = j + 1, q
+                    l(i,j) = (prec(i,j) - sum(l(i,1:j-1)*l(j,1:j-1)))/l(j,j)
+                end do
+                x(j) = (c(j) - sum(l(j,1:j-1)*x(1:j-1)))/l(j,j)
+                g = g - log(l(j,j)) + 0.5_dp*x(j)**2
+            end do
+        end function log_density
+
+        subroutine draw_f(yt, s, x)
+            real(dp), intent(in) :: yt(:), s(:)
+            real(dp), intent(out) :: x(:)
+            real(dp) :: prec(q,q), c(q)
+            call precision_of_f(yt, s, prec, c)
+            call rnorm_prec(rng, prec, c, x)
+        end subroutine draw_f
+    end subroutine fsv_filter
 
     subroutine fsv_simulate_prior(rng, md, pr, n, ch)
         ! Parameters, volatilities and factors for n days. ch must be from
